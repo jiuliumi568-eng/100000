@@ -2318,6 +2318,21 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
                           </div>
                         </button>
                         <div className="flex items-center gap-1 shrink-0">
+                          {pt.staked && onTogglePointStaked && !isHidden && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onTogglePointStaked(pt, false);
+                                setRecentStakedTargetIds((prev) =>
+                                  prev.filter((id) => id !== pt.id)
+                                );
+                              }}
+                              aria-label={`${pt.name}の測設済みを解除`}
+                              className="min-h-[34px] px-2 shrink-0 whitespace-nowrap rounded-xl border border-slate-300 bg-white hover:bg-red-50 hover:border-red-300 text-slate-700 hover:text-red-700 text-[11px] font-bold"
+                            >
+                              解除
+                            </button>
+                          )}
                           <button
                             type="button"
                             disabled={isHidden}
@@ -2436,7 +2451,7 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
                         >
                           {typeBadge.label}
                         </span>
-                        {stakedMapConfirmMode && target.staked && (
+                        {target.staked && (
                           <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[9.5px] font-sans font-extrabold">
                             {typeof target.stakedDeltaMm === 'number'
                               ? `済 ${target.stakedDeltaMm}mm`
@@ -2456,10 +2471,18 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
-                      {stakedMapConfirmMode && onTogglePointStaked && (
+                      {onTogglePointStaked && (stakedMapConfirmMode || target.staked) && (
                         <button
                           type="button"
-                          onClick={() => onTogglePointStaked(target, !target.staked)}
+                          onClick={() => {
+                            const next = !target.staked;
+                            onTogglePointStaked(target, next);
+                            if (!next) {
+                              setRecentStakedTargetIds((prev) =>
+                                prev.filter((id) => id !== target.id)
+                              );
+                            }
+                          }}
                           className={`min-h-[30px] px-2 rounded-lg border text-[11px] font-extrabold flex items-center gap-1 shrink-0 whitespace-nowrap ${
                             target.staked
                               ? 'bg-emerald-600 hover:bg-emerald-700 border-emerald-700 text-white'
@@ -3298,79 +3321,127 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
 
               <div className="shrink-0 border-t border-slate-200 bg-slate-50/90 px-3 py-2 space-y-1.5 font-sans text-xs">
                 {onTogglePointStaked && (
-                  <button
-                    type="button"
-                    disabled={isRecordingObs}
-                    onClick={() => {
-                      const nextDeltaMm =
-                        hasValidSd && recordUseCurrentMeas && recordEffectiveRadialMm !== null
-                          ? recordEffectiveRadialMm
-                          : undefined;
-                      onTogglePointStaked(target, true, nextDeltaMm, resolvedRecordBoundaryMarker ?? '');
-                      setShowRecordConfirm(false);
-                      setRecentStakedTargetIds((prev) => [
-                        target.id,
-                        ...prev.filter((id) => id !== target.id),
-                      ]);
-                      if (stakeSection === 'route') {
-                        if (
-                          stakeAutoAdvance !== 'off' &&
-                          routeStations.length > 1 &&
-                          selectedStationIdx < routeStations.length - 1
-                        ) {
-                          const nextIdx = selectedStationIdx + 1;
-                          setSelectedStationIdx(nextIdx);
-                          setSlewNoticeIsError(false);
-                          setSlewNotice(
-                            `「${target.name}」を測設済みにしました（記録なし） → 次測点「${routeStations[nextIdx].name}」へ`
+                  target.staked ? (
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={isRecordingObs}
+                        onClick={() => {
+                          onTogglePointStaked(target, false);
+                          setRecentStakedTargetIds((prev) =>
+                            prev.filter((id) => id !== target.id)
                           );
-                        }
-                        return;
-                      }
-                      const remaining = baseStakeTargets.filter(
-                        (p) => p.id !== target.id && !p.staked
-                      );
-                      if (remaining.length === 0) {
-                        setSlewNoticeIsError(false);
-                        setSlewNotice(
-                          `「${target.name}」を測設済みにしました（記録なし） — 全 ${baseStakeTargets.length} 点完了`
+                          setShowRecordConfirm(false);
+                          setSlewNoticeIsError(false);
+                          setSlewNotice(`「${target.name}」の測設済みを解除しました`);
+                        }}
+                        className="min-h-[38px] rounded-xl bg-red-50 hover:bg-red-100 border-2 border-red-400 text-red-800 font-extrabold flex items-center justify-center gap-1 disabled:opacity-50"
+                      >
+                        <X className="w-4 h-4 shrink-0" />
+                        <span>測設済みを解除</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isRecordingObs}
+                        onClick={() => {
+                          const nextDeltaMm =
+                            hasValidSd && recordUseCurrentMeas && recordEffectiveRadialMm !== null
+                              ? recordEffectiveRadialMm
+                              : undefined;
+                          onTogglePointStaked(
+                            target,
+                            true,
+                            nextDeltaMm,
+                            resolvedRecordBoundaryMarker ?? ''
+                          );
+                          setShowRecordConfirm(false);
+                        }}
+                        className="min-h-[38px] rounded-xl bg-emerald-50 hover:bg-emerald-100 border-2 border-emerald-500 text-emerald-900 font-extrabold flex items-center justify-center gap-1 disabled:opacity-50"
+                      >
+                        <Check className="w-4 h-4 shrink-0" />
+                        <span>済を更新(記録なし)</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isRecordingObs}
+                      onClick={() => {
+                        const nextDeltaMm =
+                          hasValidSd && recordUseCurrentMeas && recordEffectiveRadialMm !== null
+                            ? recordEffectiveRadialMm
+                            : undefined;
+                        onTogglePointStaked(
+                          target,
+                          true,
+                          nextDeltaMm,
+                          resolvedRecordBoundaryMarker ?? ''
                         );
-                        return;
-                      }
-                      if (stakeAutoAdvance !== 'off') {
-                        let nextPt: SurveyPoint | undefined;
-                        if (stakeAutoAdvance === 'nearest') {
-                          nextPt = [...remaining].sort(
-                            (a, b) =>
-                              Math.hypot(a.x - target.x, a.y - target.y) -
-                              Math.hypot(b.x - target.x, b.y - target.y)
-                          )[0];
-                        } else {
-                          const curIdx = baseStakeTargets.findIndex((p) => p.id === target.id);
-                          const len = baseStakeTargets.length;
-                          for (let offset = 1; offset < len; offset++) {
-                            const cand = baseStakeTargets[(Math.max(0, curIdx) + offset) % len];
-                            if (cand.id !== target.id && !cand.staked) {
-                              nextPt = cand;
-                              break;
-                            }
+                        setShowRecordConfirm(false);
+                        setRecentStakedTargetIds((prev) => [
+                          target.id,
+                          ...prev.filter((id) => id !== target.id),
+                        ]);
+                        if (stakeSection === 'route') {
+                          if (
+                            stakeAutoAdvance !== 'off' &&
+                            routeStations.length > 1 &&
+                            selectedStationIdx < routeStations.length - 1
+                          ) {
+                            const nextIdx = selectedStationIdx + 1;
+                            setSelectedStationIdx(nextIdx);
+                            setSlewNoticeIsError(false);
+                            setSlewNotice(
+                              `「${target.name}」を測設済みにしました（記録なし） → 次測点「${routeStations[nextIdx].name}」へ`
+                            );
                           }
-                          if (!nextPt) nextPt = remaining[0];
+                          return;
                         }
-                        if (nextPt) {
-                          onSelectTarget(nextPt.id);
+                        const remaining = baseStakeTargets.filter(
+                          (p) => p.id !== target.id && !p.staked
+                        );
+                        if (remaining.length === 0) {
                           setSlewNoticeIsError(false);
                           setSlewNotice(
-                            `「${target.name}」を測設済みにしました（記録なし） → 次点「${nextPt.name}」へ切替 (残${remaining.length}点)`
+                            `「${target.name}」を測設済みにしました（記録なし） — 全 ${baseStakeTargets.length} 点完了`
                           );
+                          return;
                         }
-                      }
-                    }}
-                    className="w-full min-h-[38px] rounded-xl bg-emerald-50 hover:bg-emerald-100 border-2 border-emerald-500 text-emerald-900 font-extrabold flex items-center justify-center gap-1.5 disabled:opacity-50"
-                  >
-                    <Check className="w-4 h-4 shrink-0" />
-                    <span>記録せず測設済みにする</span>
-                  </button>
+                        if (stakeAutoAdvance !== 'off') {
+                          let nextPt: SurveyPoint | undefined;
+                          if (stakeAutoAdvance === 'nearest') {
+                            nextPt = [...remaining].sort(
+                              (a, b) =>
+                                Math.hypot(a.x - target.x, a.y - target.y) -
+                                Math.hypot(b.x - target.x, b.y - target.y)
+                            )[0];
+                          } else {
+                            const curIdx = baseStakeTargets.findIndex((p) => p.id === target.id);
+                            const len = baseStakeTargets.length;
+                            for (let offset = 1; offset < len; offset++) {
+                              const cand = baseStakeTargets[(Math.max(0, curIdx) + offset) % len];
+                              if (cand.id !== target.id && !cand.staked) {
+                                nextPt = cand;
+                                break;
+                              }
+                            }
+                            if (!nextPt) nextPt = remaining[0];
+                          }
+                          if (nextPt) {
+                            onSelectTarget(nextPt.id);
+                            setSlewNoticeIsError(false);
+                            setSlewNotice(
+                              `「${target.name}」を測設済みにしました（記録なし） → 次点「${nextPt.name}」へ切替 (残${remaining.length}点)`
+                            );
+                          }
+                        }
+                      }}
+                      className="w-full min-h-[38px] rounded-xl bg-emerald-50 hover:bg-emerald-100 border-2 border-emerald-500 text-emerald-900 font-extrabold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                    >
+                      <Check className="w-4 h-4 shrink-0" />
+                      <span>記録せず測設済みにする</span>
+                    </button>
+                  )
                 )}
 
                 <div className="grid grid-cols-2 gap-2">
@@ -3729,7 +3800,7 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
                             </div>
                           </button>
                           {pt.staked && (
-                            <div className="flex items-center gap-1.5 shrink-0">
+                            <div className="flex items-center gap-1 shrink-0">
                               <span
                                 className={`text-[11px] font-bold shrink-0 ${
                                   isHidden ? 'text-slate-400' : 'text-emerald-600'
@@ -3739,6 +3810,21 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
                                   ? `済 ${pt.stakedDeltaMm}mm`
                                   : '済'}
                               </span>
+                              {onTogglePointStaked && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onTogglePointStaked(pt, false);
+                                    setRecentStakedTargetIds((prev) =>
+                                      prev.filter((id) => id !== pt.id)
+                                    );
+                                  }}
+                                  aria-label={`${pt.name}の測設済みを解除`}
+                                  className="min-h-[30px] px-2 rounded-lg border border-slate-300 bg-white hover:bg-red-50 hover:border-red-300 text-slate-700 hover:text-red-700 text-[11px] font-bold whitespace-nowrap"
+                                >
+                                  解除
+                                </button>
+                              )}
                               {pickerMode === 'history' && !isHidden && (
                                 <button
                                   type="button"
