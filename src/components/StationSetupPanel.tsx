@@ -537,17 +537,22 @@ export const StationSetupPanel: React.FC<StationSetupPanelProps> = ({
     let meas2: S5Telemetry | null = null;
     try {
       meas1 = await onMeasureSingle();
-      if (bsCancelRef.current || meas1.lastMeasureError) {
+      const err1 =
+        meas1.lastMeasureError ||
+        (!Number.isFinite(meas1.sd) || meas1.sd <= 0.001
+          ? '有効な測距値(SD)を取得できませんでした'
+          : '');
+      if (bsCancelRef.current || err1) {
         setBacksightShotPhase(null);
-        if (!bsCancelRef.current && !meas1.lastMeasureError?.includes('中止')) {
+        if (!bsCancelRef.current && !err1.includes('中止')) {
           playErrorBeep(soundSettings);
         }
         setBsNotice(
-          bsCancelRef.current || meas1.lastMeasureError?.includes('中止')
+          bsCancelRef.current || err1.includes('中止')
             ? '後視観測を中止しました'
             : twoShotBacksight
-            ? `測距エラー (1回目): ${meas1.lastMeasureError}`
-            : `測距エラー: ${meas1.lastMeasureError}`
+            ? `測距エラー (1回目): ${err1}`
+            : `測距エラー: ${err1}`
         );
         return;
       }
@@ -559,14 +564,19 @@ export const StationSetupPanel: React.FC<StationSetupPanelProps> = ({
 
         const res2 = await onMeasureSingle();
         setBacksightShotPhase(null);
-        if (bsCancelRef.current || res2.lastMeasureError) {
-          if (!bsCancelRef.current && !res2.lastMeasureError?.includes('中止')) {
+        const err2 =
+          res2.lastMeasureError ||
+          (!Number.isFinite(res2.sd) || res2.sd <= 0.001
+            ? '有効な測距値(SD)を取得できませんでした'
+            : '');
+        if (bsCancelRef.current || err2) {
+          if (!bsCancelRef.current && !err2.includes('中止')) {
             playErrorBeep(soundSettings);
           }
           setBsNotice(
-            bsCancelRef.current || res2.lastMeasureError?.includes('中止')
+            bsCancelRef.current || err2.includes('中止')
               ? '後視観測を中止しました'
-              : `測距エラー (2回目): ${res2.lastMeasureError}`
+              : `測距エラー (2回目): ${err2}`
           );
           return;
         }
@@ -835,17 +845,22 @@ export const StationSetupPanel: React.FC<StationSetupPanelProps> = ({
     let meas2: S5Telemetry | null = null;
     try {
       meas1 = await onMeasureSingle();
-      if (bsCancelRef.current || meas1.lastMeasureError) {
+      const err1 =
+        meas1.lastMeasureError ||
+        (!Number.isFinite(meas1.sd) || meas1.sd <= 0.001
+          ? '有効な測距値(SD)を取得できませんでした'
+          : '');
+      if (bsCancelRef.current || err1) {
         setBacksightShotPhase(null);
-        if (!bsCancelRef.current && !meas1.lastMeasureError?.includes('中止')) {
+        if (!bsCancelRef.current && !err1.includes('中止')) {
           playErrorBeep(soundSettings);
         }
         setBsNotice(
-          bsCancelRef.current || meas1.lastMeasureError?.includes('中止')
+          bsCancelRef.current || err1.includes('中止')
             ? '後視観測を中止しました'
             : twoShotBacksight
-            ? `測距エラー (1回目): ${meas1.lastMeasureError}`
-            : `測距エラー: ${meas1.lastMeasureError}`
+            ? `測距エラー (1回目): ${err1}`
+            : `測距エラー: ${err1}`
         );
         return;
       }
@@ -857,14 +872,19 @@ export const StationSetupPanel: React.FC<StationSetupPanelProps> = ({
 
         const res2 = await onMeasureSingle();
         setBacksightShotPhase(null);
-        if (bsCancelRef.current || res2.lastMeasureError) {
-          if (!bsCancelRef.current && !res2.lastMeasureError?.includes('中止')) {
+        const err2 =
+          res2.lastMeasureError ||
+          (!Number.isFinite(res2.sd) || res2.sd <= 0.001
+            ? '有効な測距値(SD)を取得できませんでした'
+            : '');
+        if (bsCancelRef.current || err2) {
+          if (!bsCancelRef.current && !err2.includes('中止')) {
             playErrorBeep(soundSettings);
           }
           setBsNotice(
-            bsCancelRef.current || res2.lastMeasureError?.includes('中止')
+            bsCancelRef.current || err2.includes('中止')
               ? '後視観測を中止しました'
-              : `測距エラー (2回目): ${res2.lastMeasureError}`
+              : `測距エラー (2回目): ${err2}`
           );
           return;
         }
@@ -989,14 +1009,19 @@ export const StationSetupPanel: React.FC<StationSetupPanelProps> = ({
     } finally {
       setIsObservingLocal(false);
     }
-    if (bsCancelRef.current || meas.lastMeasureError) {
-      if (!bsCancelRef.current && !meas.lastMeasureError?.includes('中止')) {
+    const resErr =
+      meas.lastMeasureError ||
+      (!Number.isFinite(meas.sd) || meas.sd <= 0.001
+        ? '有効な測距値(SD)を取得できませんでした'
+        : '');
+    if (bsCancelRef.current || resErr) {
+      if (!bsCancelRef.current && !resErr.includes('中止')) {
         playErrorBeep(soundSettings);
       }
       setBsNotice(
-        bsCancelRef.current || meas.lastMeasureError?.includes('中止')
-          ? meas.lastMeasureError || '観測を中止しました'
-          : `測距エラー: ${meas.lastMeasureError}`
+        bsCancelRef.current || resErr.includes('中止')
+          ? resErr || '観測を中止しました'
+          : `測距エラー: ${resErr}`
       );
       return;
     }
@@ -1288,6 +1313,19 @@ export const StationSetupPanel: React.FC<StationSetupPanelProps> = ({
         </div>
       ) : (
         <div className="flex-1 overflow-y-auto p-1.5 sm:p-2 space-y-1 sm:space-y-1.5">
+            {telemetry.prismLocked &&
+              telemetry.edmMode !== 'DR' &&
+              telemetry.trackingMode !== 'MANUAL' && (
+                <div className="rounded-lg bg-emerald-50 border border-emerald-400 px-2.5 py-1 flex items-center justify-between gap-2 text-[11px] font-extrabold text-emerald-900">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="w-2 h-2 rounded-full bg-emerald-600 shrink-0" />
+                    <span className="truncate">プリズム捕捉中（自動追尾ロック）</span>
+                  </div>
+                  <span className="font-mono text-[10px] text-emerald-800 shrink-0">
+                    キャッチ中
+                  </span>
+                </div>
+              )}
             {/* Quick Station Method Bar */}
             <div className="grid grid-cols-3 gap-1 sm:gap-1.5">
               <button
@@ -2260,13 +2298,23 @@ export const StationSetupPanel: React.FC<StationSetupPanelProps> = ({
           )}
 
           {bsNotice && (
-            <div className="rounded-xl bg-amber-50 border border-amber-300 px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs font-bold text-amber-950 shadow-2xs">
+            <div
+              className={`rounded-xl border px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs font-bold shadow-2xs ${
+                bsNotice.includes('エラー')
+                  ? 'bg-red-50 border-red-300 text-red-900'
+                  : 'bg-amber-50 border-amber-300 text-amber-950'
+              }`}
+            >
               <span className="whitespace-normal break-words">{bsNotice}</span>
               <button
                 type="button"
                 onClick={() => setBsNotice(null)}
                 aria-label="通知を閉じる"
-                className="p-1 text-amber-700 hover:text-amber-950 shrink-0"
+                className={`p-1 shrink-0 ${
+                  bsNotice.includes('エラー')
+                    ? 'text-red-700 hover:text-red-950'
+                    : 'text-amber-700 hover:text-amber-950'
+                }`}
               >
                 <X className="w-3.5 h-3.5" />
               </button>

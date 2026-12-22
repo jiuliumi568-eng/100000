@@ -3811,8 +3811,16 @@ export class TrimbleS5Driver {
     // Always force-sync hardware auto-tracking ON when starting 連続
     // (even if a prior single-shot 観測 turned it off or local state drifted).
     if (!isNonPrism && this.telemetry.targetKind !== 'sheet') {
-      await this.setTrackingMode(desiredTrackingMode, true);
+      let trkOk = await this.setTrackingMode(desiredTrackingMode, true);
       if (!this.continuousTrkActive || myToken !== this.continuousTrkToken) return;
+      if (!trkOk) {
+        await new Promise((r) => setTimeout(r, 250));
+        if (!this.continuousTrkActive || myToken !== this.continuousTrkToken) return;
+        trkOk = await this.setTrackingMode(desiredTrackingMode, true);
+        if (!this.continuousTrkActive || myToken !== this.continuousTrkToken) return;
+      }
+      this.trackingExplicitByUser = true;
+      this.manualUnlockGraceUntil = 0;
     }
 
     // Catch the prism ONCE before starting continuous tracking if currently unlocked
@@ -3863,7 +3871,7 @@ export class TrimbleS5Driver {
       if (this.mode === 'android_ftconnect' && ftTrackingStarted && !this.continuousTrkStreamStale) {
         if (!waitedForInitialStream) {
           waitedForInitialStream = true;
-          const deadline = trkLoopStartAt + 2000;
+          const deadline = trkLoopStartAt + 3500;
           while (
             this.continuousTrkActive &&
             myToken === this.continuousTrkToken &&
@@ -3915,6 +3923,15 @@ export class TrimbleS5Driver {
         }
       } else {
         this.continuousTrkForceDirectObserve = true;
+      }
+
+      if (!isNonPrism && this.telemetry.targetKind !== 'sheet') {
+        this.trackingExplicitByUser = true;
+        this.manualUnlockGraceUntil = 0;
+        if (this.telemetry.trackingMode === 'MANUAL') {
+          await this.setTrackingMode(desiredTrackingMode, true);
+          if (!this.continuousTrkActive || myToken !== this.continuousTrkToken) break;
+        }
       }
 
       const shot = await this.measureSingle();
@@ -5062,7 +5079,15 @@ export class TrimbleS5Driver {
       this.log('TX', 'FTConnect プリズムサーチ開始 (±15°)');
       const {ok, error: resErr} = await this.runFtConnectSearchRpc(15.0, 15.0, isAborted);
       if (isAborted()) return false;
-      if (!ok) {
+      if (ok) {
+        this.trackingExplicitByUser = true;
+        if (this.telemetry.trackingMode === 'MANUAL') {
+          this.telemetry.trackingMode = 'AUTOLOCK';
+        }
+        this.manualUnlockGraceUntil = 0;
+        this.telemetry.prismLocked = true;
+        this.telemetry.lastWarning = undefined;
+      } else {
         this.telemetry.prismLocked = false;
         this.telemetry.lastWarning = resErr || 'プリズムサーチで対象を捕捉できませんでした';
       }
@@ -5281,32 +5306,11 @@ export class TrimbleS5Driver {
     const wasPrismLockedBeforeManual = this.telemetry.prismLocked;
     this.emitTelemetry();
 
-    // Single-shot 観測 must always turn auto-tracking OFF (MANUAL) before firing EDM.
-    // Continuous 連続 mode keeps auto-tracking ON.
-    if (
-      !this.continuousTrkActive &&
-      this.telemetry.edmMode !== 'DR' &&
-      (this.telemetry.trackingMode !== 'MANUAL' ||
-        this.telemetry.prismLocked ||
-        this.telemetry.edmMode === 'TRK')
-    ) {
-      this.manualUnlockGraceUntil = Date.now() + 2600;
-      this.telemetry.prismLocked = false;
-      if (this.telemetry.edmMode === 'TRK') {
-        this.telemetry.edmMode = this.preTrkEdmMode ?? 'STD';
-      }
-      const unlockOk = await this.setTrackingMode('MANUAL', true);
-      if (!unlockOk) {
-        this.log('SYS', '単発観測前の手動モード切替が未確認のまま測距を続行します');
-      }
-      if (myToken === this.measureAbortedToken) {
-        this.telemetry.isMeasuring = false;
-        this.telemetry.lastMeasureError = this.measureAbortedSilent
-          ? '連続測距を停止しました'
-          : '観測を中止しました';
-        this.emitTelemetry();
-        return this.getTelemetry();
-      }
+    // Only step EDM mode down from TRK to STD outside continuous mode.
+    // Do NOT forcibly disable auto-tracking before shooting (station setup & locked shots need it);
+    // Stakeout normal 観測 explicitly releases auto-tracking AFTER the shot completes.
+    if (!this.continuousTrkActive && this.telemetry.edmMode === 'TRK') {
+      this.telemetry.edmMode = this.preTrkEdmMode ?? 'STD';
     }
 
     if (this.mode === 'simulator') {
@@ -5472,7 +5476,7 @@ export class TrimbleS5Driver {
         }
       }
 
-      const observeRpcTimeoutMs = this.telemetry.edmMode === 'DR' ? 36000 : 30000;
+      const observeRpcTimeoutMs = this.telemetry.edmMode === 'DR' ? 42000 : 38000;
       const shouldAutolockPrism =
         this.telemetry.edmMode !== 'DR' &&
         this.telemetry.trackingMode !== 'MANUAL' &&
@@ -5614,7 +5618,7 @@ export class TrimbleS5Driver {
         // During continuous TRK mode, avoid re-searching on every transient glitch so prism lock stays continuous.
         const allowContinuousReSearch =
           !this.continuousTrkActive ||
-          (this.continuousTrkConsecutiveLockLoss >= 2 &&
+          (this.continuousTrkConsecutiveLockLoss >= 1 &&
             Date.now() - this.continuousTrkLastSearchAt >= 6000);
         if (
           !shot.ok &&
@@ -5653,6 +5657,13 @@ export class TrimbleS5Driver {
               return this.getTelemetry();
             }
             if (retrySearch.ok) {
+              this.trackingExplicitByUser = true;
+              if (this.telemetry.trackingMode === 'MANUAL') {
+                this.telemetry.trackingMode = 'AUTOLOCK';
+              }
+              this.manualUnlockGraceUntil = 0;
+              this.telemetry.prismLocked = true;
+              this.emitTelemetry();
               shot = await runFtObserveOnce();
             } else if (retrySearch.error) {
               shot = {

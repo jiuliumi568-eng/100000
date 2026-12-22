@@ -4645,7 +4645,19 @@ export default function App() {
             if (target) {
               handleCompleteStakeout(target);
             } else {
-              driverRef.current?.measureSingle();
+              const drv = driverRef.current;
+              const hadTrk =
+                telemetry.edmMode !== 'DR' &&
+                (telemetry.trackingMode !== 'MANUAL' || telemetry.prismLocked);
+              void drv?.measureSingle().then((meas) => {
+                if (
+                  !isStakeTrkContinuousRef.current &&
+                  meas.edmMode !== 'DR' &&
+                  (hadTrk || meas.trackingMode !== 'MANUAL' || meas.prismLocked)
+                ) {
+                  void drv.releaseAutoTracking();
+                }
+              });
             }
           } else if (!telemetry.isMeasuring) {
             driverRef.current?.measureSingle();
@@ -4655,7 +4667,22 @@ export default function App() {
         case 'measure_only': {
           if (!telemetry.isMeasuring) {
             playUiBeep(settings.sound);
-            driverRef.current?.measureSingle();
+            const drv = driverRef.current;
+            const releaseAfter = activeTab === 'stakeout' && !isStakeTrkContinuousRef.current;
+            const hadTrk =
+              releaseAfter &&
+              telemetry.edmMode !== 'DR' &&
+              (telemetry.trackingMode !== 'MANUAL' || telemetry.prismLocked);
+            void drv?.measureSingle().then((meas) => {
+              if (
+                releaseAfter &&
+                !isStakeTrkContinuousRef.current &&
+                meas.edmMode !== 'DR' &&
+                (hadTrk || meas.trackingMode !== 'MANUAL' || meas.prismLocked)
+              ) {
+                void drv.releaseAutoTracking();
+              }
+            });
           }
           break;
         }
@@ -4961,7 +4988,21 @@ export default function App() {
       return `${stored.targetName} を記録しました (SD ${fmtDist(stored.sd)}m)`;
     }
     const startEpoch = obsAbortEpochRef.current;
+    const isStakeSingle = activeTab === 'stakeout' && !isStakeTrkContinuousRef.current;
+    const startTel = driver.getTelemetry();
+    const hadTrk =
+      isStakeSingle &&
+      startTel.edmMode !== 'DR' &&
+      (startTel.trackingMode !== 'MANUAL' || startTel.prismLocked);
     const res = await handleMeasureSingle();
+    if (
+      isStakeSingle &&
+      !isStakeTrkContinuousRef.current &&
+      res.edmMode !== 'DR' &&
+      (hadTrk || res.trackingMode !== 'MANUAL' || res.prismLocked)
+    ) {
+      await driver.releaseAutoTracking();
+    }
     if (obsAbortEpochRef.current !== startEpoch) return null;
     if (res.lastMeasureError) {
       if (!res.lastMeasureError.includes('中止') && !res.lastMeasureError.includes('停止')) {

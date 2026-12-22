@@ -2967,11 +2967,21 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
               if (onMeasureSingle) {
                 if (singleShotPendingRef.current) return;
                 singleShotPendingRef.current = true;
+                const hadTracking =
+                  telemetry.edmMode !== 'DR' &&
+                  (telemetry.trackingMode !== 'MANUAL' || telemetry.prismLocked);
+                let shouldRelease = hadTracking;
                 try {
                   setSlewNoticeIsError(false);
                   setSlewNotice(null);
                   const meas = await onMeasureSingle();
-                  if (continuousActiveRef.current) return;
+                  if (continuousActiveRef.current) {
+                    shouldRelease = false;
+                    return;
+                  }
+                  shouldRelease =
+                    meas.edmMode !== 'DR' &&
+                    (hadTracking || meas.trackingMode !== 'MANUAL' || meas.prismLocked);
                   if (!recordStakeSnapshot(meas, true)) {
                     const err = meas.lastMeasureError || '有効な距離を取得できませんでした';
                     if (err.includes('停止')) {
@@ -2984,6 +2994,9 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
                   }
                 } finally {
                   singleShotPendingRef.current = false;
+                  if (shouldRelease && !continuousActiveRef.current && onReleaseTracking) {
+                    await onReleaseTracking({silent: true});
+                  }
                 }
               }
             }}

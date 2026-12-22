@@ -269,9 +269,12 @@ function loadPersistedMapViewport(
   };
 }
 
+const MIN_MAP_PPM = 0.0005;
+const MAX_MAP_PPM = 1000;
+
 function savePersistedMapViewport(zone: number, cx: number, cy: number, ppm: number): void {
   if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(ppm)) return;
-  const safePpm = Math.max(0.001, Math.min(120, ppm));
+  const safePpm = Math.max(MIN_MAP_PPM, Math.min(MAX_MAP_PPM, ppm));
   persistedMapViewportCache = {zone, cx, cy, ppm: safePpm};
   try {
     window.localStorage.setItem(
@@ -284,7 +287,7 @@ function savePersistedMapViewport(zone: number, cx: number, cy: number, ppm: num
 }
 
 function niceGridStep(targetMeters: number): number {
-  const safe = Math.max(0.5, targetMeters);
+  const safe = Math.max(0.05, targetMeters);
   const exp = Math.floor(Math.log10(safe));
   const base = Math.pow(10, exp);
   const f = safe / base;
@@ -1052,7 +1055,7 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
   const startHoldZoom = (dir: 'in' | 'out') => {
     stopHoldZoom();
     const stepFactor = dir === 'in' ? 1.32 : 1 / 1.32;
-    setPixelsPerMeter((p) => Math.max(0.001, Math.min(120, p * stepFactor)));
+    setPixelsPerMeter((p) => Math.max(MIN_MAP_PPM, Math.min(MAX_MAP_PPM, p * stepFactor)));
     zoomHoldDelayRef.current = window.setTimeout(() => {
       zoomHoldDelayRef.current = null;
       zoomHoldLastTsRef.current = performance.now();
@@ -1060,7 +1063,7 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
         const dt = Math.min(0.1, Math.max(0, (now - zoomHoldLastTsRef.current) / 1000));
         zoomHoldLastTsRef.current = now;
         const rate = dir === 'in' ? Math.pow(2.6, dt) : Math.pow(2.6, -dt);
-        setPixelsPerMeter((p) => Math.max(0.001, Math.min(120, p * rate)));
+        setPixelsPerMeter((p) => Math.max(MIN_MAP_PPM, Math.min(MAX_MAP_PPM, p * rate)));
         zoomHoldRafRef.current = window.requestAnimationFrame(tick);
       };
       zoomHoldRafRef.current = window.requestAnimationFrame(tick);
@@ -2070,7 +2073,7 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
         if (!p0 || !p1) return;
         const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
         const scale = dist / pinchStateRef.current.dist;
-        const newPpm = Math.max(0.001, Math.min(120, pinchStateRef.current.ppm * scale));
+        const newPpm = Math.max(MIN_MAP_PPM, Math.min(MAX_MAP_PPM, pinchStateRef.current.ppm * scale));
 
         // Lock orientation during two-finger pinch zoom (no twist rotation)
         const nextRotDeg = pinchStateRef.current.rotDeg;
@@ -2350,7 +2353,7 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
       ppm: ppmRef.current,
       rotDeg: rotRef.current,
     };
-    const nextPpm = Math.max(0.001, Math.min(120, curView.ppm * factor));
+    const nextPpm = Math.max(MIN_MAP_PPM, Math.min(MAX_MAP_PPM, curView.ppm * factor));
     if (Math.abs(nextPpm - curView.ppm) < 1e-6) return;
     if (gestureRafRef.current !== null) {
       window.cancelAnimationFrame(gestureRafRef.current);
@@ -7634,7 +7637,7 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
-                setPixelsPerMeter((p) => Math.min(120, p * 1.4));
+                setPixelsPerMeter((p) => Math.min(MAX_MAP_PPM, p * 1.4));
               }
             }}
             aria-label="拡大（長押しで連続拡大）"
@@ -7665,7 +7668,7 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
-                setPixelsPerMeter((p) => Math.max(0.001, p * 0.72));
+                setPixelsPerMeter((p) => Math.max(MIN_MAP_PPM, p * 0.72));
               }
             }}
             aria-label="縮小（長押しで連続縮小）"
