@@ -1061,11 +1061,13 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             ftObserveJob?.cancel()
             ftObserveJob = lifecycleScope.launch {
                 val reqQuoted = JSONObject.quote(requestId)
-                runCatching {
-                    ftConnectTransport.observe(withDistance, fastMode)
-                }.onSuccess { resultJson ->
+                try {
+                    val resultJson = ftConnectTransport.observe(withDistance, fastMode)
                     evalJs("window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, $resultJson, null)")
-                }.onFailure { err ->
+                } catch (_: CancellationException) {
+                    val errQuoted = JSONObject.quote("観測を中止しました")
+                    evalJs("window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)")
+                } catch (err: Exception) {
                     val errQuoted = JSONObject.quote(err.message ?: "FTConnect観測エラー")
                     evalJs("window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)")
                 }

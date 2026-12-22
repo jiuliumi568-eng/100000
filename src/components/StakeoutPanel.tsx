@@ -673,10 +673,11 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
     targetEntrySdSeqRef.current = latestSdSeqRef.current;
   }, [target?.id]);
 
-  // Latch every completed shot / continuous reading for this target so observed distance
-  // stays frozen when not observing while HA (Left/Right) continues tracking TS facing live.
+  // Latch a completed shot / continuous reading for this target ONLY when the user
+  // actively initiated 連続 or 観測 (never merely because a prism was caught).
   useEffect(() => {
     if (!target) return;
+    if (!isContinuous && !telemetry.isMeasuring && !singleShotPendingRef.current) return;
     const seq = telemetry.sdSeq ?? 0;
     if (
       seq > targetEntrySdSeqRef.current &&
@@ -698,6 +699,8 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
     }
   }, [
     target?.id,
+    isContinuous,
+    telemetry.isMeasuring,
     telemetry.sdSeq,
     telemetry.sd,
     telemetry.vaRad,
@@ -708,6 +711,7 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
 
   const isActivelyObserving = isContinuous || telemetry.isMeasuring;
   const hasLiveSdForTarget =
+    isActivelyObserving &&
     Number.isFinite(telemetry.sd) &&
     telemetry.sd > 0.001 &&
     (telemetry.sdSeq ?? 0) > targetEntrySdSeqRef.current;
@@ -726,7 +730,7 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
     : telemetry.isMeasuring
     ? hasLiveSdForTarget &&
       (!activeStakeShot || (telemetry.sdSeq ?? 0) > activeStakeShot.sdSeq)
-    : !activeStakeShot && hasLiveSdForTarget;
+    : false;
 
   const isPrismCaught = Boolean(
     telemetry.prismLocked &&
@@ -2966,16 +2970,6 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
                 try {
                   setSlewNoticeIsError(false);
                   setSlewNotice(null);
-                  // Always turn auto-tracking OFF (MANUAL) before firing single-shot 観測
-                  if (
-                    telemetry.edmMode !== 'DR' &&
-                    (telemetry.trackingMode !== 'MANUAL' ||
-                      telemetry.prismLocked ||
-                      telemetry.edmMode === 'TRK')
-                  ) {
-                    await onReleaseTracking?.({silent: true});
-                  }
-                  if (continuousActiveRef.current) return;
                   const meas = await onMeasureSingle();
                   if (continuousActiveRef.current) return;
                   if (!recordStakeSnapshot(meas, true)) {

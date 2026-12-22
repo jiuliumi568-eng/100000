@@ -1693,7 +1693,7 @@ export default function App() {
       if (pendingLogs.length === 0) return;
       const batch = pendingLogs.splice(0, pendingLogs.length);
       batch.reverse();
-      setCommLogs((prev) => [...batch, ...prev].slice(0, 120));
+      setCommLogs((prev) => [...batch, ...prev].slice(0, 300));
     };
     const unsubLog = driver.subscribeLog((entry) => {
       pendingLogs.push(entry);
@@ -3175,26 +3175,6 @@ export default function App() {
       const startEpoch = obsAbortEpochRef.current;
       setActiveObsCount((c) => c + 1);
       try {
-        if (!isStakeTrkContinuousRef.current) {
-          const preTel = driver.getTelemetry();
-          if (
-            preTel.edmMode !== 'DR' &&
-            (preTel.trackingMode !== 'MANUAL' || preTel.prismLocked || preTel.edmMode === 'TRK')
-          ) {
-            await driver.releaseAutoTracking();
-            if (obsAbortEpochRef.current !== startEpoch) {
-              const cur = driver.getTelemetry();
-              return {
-                pointName: params.pointName,
-                haRad: cur.haRad,
-                vaRad: cur.vaRad,
-                sd: cur.sd,
-                hd: cur.hd,
-                meas1: {...cur, lastMeasureError: '観測を中止しました'},
-              };
-            }
-          }
-        }
         const meas1 = await driver.measureSingle();
         if (obsAbortEpochRef.current !== startEpoch) {
           return {
@@ -3562,18 +3542,6 @@ export default function App() {
       const startEpoch = obsAbortEpochRef.current;
       setActiveObsCount((c) => c + 1);
       try {
-        if (!params.preMeasured?.meas1 && !isStakeTrkContinuousRef.current) {
-          const preTel = driver.getTelemetry();
-          if (
-            preTel.edmMode !== 'DR' &&
-            (preTel.trackingMode !== 'MANUAL' || preTel.prismLocked || preTel.edmMode === 'TRK')
-          ) {
-            await driver.releaseAutoTracking();
-            if (obsAbortEpochRef.current !== startEpoch || params.shouldAbortStore?.()) {
-              return undefined;
-            }
-          }
-        }
         const meas1 = params.preMeasured?.meas1 ?? (await driver.measureSingle());
         if (obsAbortEpochRef.current !== startEpoch || params.shouldAbortStore?.()) {
           return undefined;
@@ -4923,19 +4891,11 @@ export default function App() {
     const startEpoch = obsAbortEpochRef.current;
     setActiveObsCount((c) => c + 1);
     try {
-      if (!isStakeTrkContinuousRef.current) {
-        const preTel = driver.getTelemetry();
-        if (
-          preTel.edmMode !== 'DR' &&
-          (preTel.trackingMode !== 'MANUAL' || preTel.prismLocked || preTel.edmMode === 'TRK')
-        ) {
-          await driver.releaseAutoTracking();
-          if (obsAbortEpochRef.current !== startEpoch) {
-            return {...driver.getTelemetry(), lastMeasureError: '観測を中止しました'};
-          }
-        }
+      const meas = await driver.measureSingle();
+      if (obsAbortEpochRef.current !== startEpoch) {
+        return {...meas, lastMeasureError: '観測を中止しました'};
       }
-      return await driver.measureSingle();
+      return meas;
     } finally {
       setActiveObsCount((c) => Math.max(0, c - 1));
     }
@@ -5001,16 +4961,6 @@ export default function App() {
       return `${stored.targetName} を記録しました (SD ${fmtDist(stored.sd)}m)`;
     }
     const startEpoch = obsAbortEpochRef.current;
-    if (!isStakeTrkContinuousRef.current) {
-      const preTel = driver.getTelemetry();
-      if (
-        preTel.edmMode !== 'DR' &&
-        (preTel.trackingMode !== 'MANUAL' || preTel.prismLocked || preTel.edmMode === 'TRK')
-      ) {
-        await driver.releaseAutoTracking();
-        if (obsAbortEpochRef.current !== startEpoch) return null;
-      }
-    }
     const res = await handleMeasureSingle();
     if (obsAbortEpochRef.current !== startEpoch) return null;
     if (res.lastMeasureError) {

@@ -532,6 +532,7 @@ export class TrimbleS5Driver {
   private continuousTrkToken = 0;
   private continuousTrkShotCallback: ((t: S5Telemetry) => void) | null = null;
   private continuousTrkLastStreamSdAt = 0;
+  private continuousTrkLastStreamAngleAt = 0;
   private continuousTrkLastStreamSd = Number.NaN;
   private continuousTrkLastStreamHa = Number.NaN;
   private continuousTrkLastStreamVa = Number.NaN;
@@ -560,6 +561,7 @@ export class TrimbleS5Driver {
   private activeFtSearchReqId: string | null = null;
   private ftConnectSettingsSyncUntil = 0;
   private ftInitialSettingsApplied = false;
+  private trackingExplicitByUser = false;
   private tracklightExplicitByUser = false;
   private desiredNonDrTargetKind: 'prism' | 'sheet' = 'prism';
   private pendingFtSettingsChain: Promise<unknown> = Promise.resolve();
@@ -645,18 +647,18 @@ export class TrimbleS5Driver {
   private telemetry: S5Telemetry = {
     haRad: degToRad(34.5),
     vaRad: degToRad(89.1),
-    sd: 24.512,
-    hd: 24.509,
-    vd: 0.385,
+    sd: 0,
+    hd: 0,
+    vd: 0,
     tiltXSec: 1.4,
     tiltYSec: -0.9,
     batteryPct: 86,
     tempC: 21.5,
     pressureHpa: 1013.2,
     ppm: calcPPM(21.5, 1013.2),
-    prismLocked: true,
+    prismLocked: false,
     edmMode: 'STD',
-    trackingMode: 'AUTOLOCK',
+    trackingMode: 'MANUAL',
     targetKind: 'prism',
     face: 1,
     laserPointer: false,
@@ -685,12 +687,13 @@ export class TrimbleS5Driver {
       this.telemetry.tiltYSec = 0;
       this.telemetry.batteryPct = 0;
       this.telemetry.prismLocked = false;
+      this.telemetry.trackingMode = 'MANUAL';
       this.telemetry.s5Verified = false;
       this.telemetry.laserPointer = false;
       this.telemetry.tracklight = false;
       this.telemetry.laserPlummet = false;
     } else {
-      this.syncSimFromPrism();
+      this.syncSimFromPrism(false);
     }
   }
 
@@ -1272,23 +1275,15 @@ export class TrimbleS5Driver {
   }
 
   private applyHardwarePrismLocked(rawLocked: boolean): void {
-    if (this.telemetry.edmMode === 'DR') {
+    if (
+      this.telemetry.edmMode === 'DR' ||
+      this.telemetry.trackingMode === 'MANUAL' ||
+      Date.now() < this.manualUnlockGraceUntil
+    ) {
       this.telemetry.prismLocked = false;
       return;
     }
-    if (rawLocked) {
-      if (this.telemetry.trackingMode === 'MANUAL') {
-        if (Date.now() < this.manualUnlockGraceUntil) {
-          this.telemetry.prismLocked = false;
-          return;
-        }
-        // Hardware is actively locked onto the prism: sync local trackingMode out of MANUAL
-        this.telemetry.trackingMode = 'AUTOLOCK';
-      }
-      this.telemetry.prismLocked = true;
-    } else {
-      this.telemetry.prismLocked = false;
-    }
+    this.telemetry.prismLocked = rawLocked;
   }
 
   private log(direction: 'TX' | 'RX' | 'SYS', message: string) {
@@ -1332,6 +1327,7 @@ export class TrimbleS5Driver {
     }
     this.mode = TrimbleS5Driver.isFtConnectAvailable() ? 'android_ftconnect' : 'android_bt';
     this.ftConnectConnected = false;
+    this.trackingExplicitByUser = false;
     this.tracklightExplicitByUser = false;
     this.lastFtTiltErrorAt = 0;
     this.ftCleanMonitoringCount = 0;
@@ -1349,6 +1345,7 @@ export class TrimbleS5Driver {
       tiltYSec: 0,
       batteryPct: 0,
       prismLocked: false,
+      trackingMode: 'MANUAL',
       s5Verified: false,
       laserPointer: false,
       tracklight: false,
@@ -1585,7 +1582,10 @@ export class TrimbleS5Driver {
           this.telemetry.vaRad = normalizeRad(va);
           this.telemetry.face = this.telemetry.vaRad >= Math.PI ? 2 : 1;
         }
-        const allowDistanceUpdate = this.telemetry.isMeasuring || this.continuousTrkActive;
+        const allowDistanceUpdate =
+          type === 'observe'
+            ? this.telemetry.isMeasuring || this.continuousTrkActive
+            : this.continuousTrkActive && !this.continuousTrkStreamStale;
         if (allowDistanceUpdate) {
           if (sd !== undefined && Number.isFinite(sd) && sd > 0.001) {
             this.telemetry.sd = sd;
@@ -1598,17 +1598,6 @@ export class TrimbleS5Driver {
         }
         if (typeof ev.prismLocked === 'boolean') {
           this.applyHardwarePrismLocked(ev.prismLocked);
-        } else if (
-          type === 'observe' &&
-          this.telemetry.isMeasuring &&
-          sd !== undefined &&
-          Number.isFinite(sd) &&
-          sd > 0.001 &&
-          !ev.error &&
-          this.telemetry.edmMode !== 'DR' &&
-          this.telemetry.trackingMode !== 'MANUAL'
-        ) {
-          this.telemetry.prismLocked = true;
         }
         if (typeof ev.batteryPct === 'number') {
           this.telemetry.batteryPct = ev.batteryPct;
@@ -1678,13 +1667,17 @@ export class TrimbleS5Driver {
           ha !== undefined && va !== undefined && Math.abs(ha) < 1e-9 && Math.abs(va) < 1e-9;
         if (!isZeroPair && ha !== undefined) {
           this.telemetry.haRad = normalizeRad(ha - this.haCircleOffsetRad);
+          if (type === 'tracking_state') {
+            this.continuousTrkLastStreamAngleAt = Date.now();
+          }
         }
         if (!isZeroPair && va !== undefined && Math.abs(Math.sin(va)) > 1e-4) {
           this.telemetry.vaRad = normalizeRad(va);
           this.telemetry.face = this.telemetry.vaRad >= Math.PI ? 2 : 1;
         }
         let gotTrackingSd = false;
-        const allowTrackingDistance = this.continuousTrkActive || this.telemetry.isMeasuring;
+        const allowTrackingDistance =
+          this.continuousTrkActive && !this.continuousTrkStreamStale;
         if (
           allowTrackingDistance &&
           typeof ev.sd === 'number' &&
@@ -1695,31 +1688,21 @@ export class TrimbleS5Driver {
           const sdChanged =
             !Number.isFinite(this.continuousTrkLastStreamSd) ||
             Math.abs(ev.sd - this.continuousTrkLastStreamSd) > 0.0005;
-          const angleChanged =
-            (Number.isFinite(this.continuousTrkLastStreamHa) &&
-              Math.abs(signedAngleDiffRad(this.telemetry.haRad, this.continuousTrkLastStreamHa)) >
-                degToRad(0.05)) ||
-            (Number.isFinite(this.continuousTrkLastStreamVa) &&
-              Math.abs(signedAngleDiffRad(this.telemetry.vaRad, this.continuousTrkLastStreamVa)) >
-                degToRad(0.05));
           this.continuousTrkLastStreamSd = ev.sd;
           this.continuousTrkLastStreamSdAt = nowMs;
           if (sdChanged) {
             this.continuousTrkLastStreamChangedAt = nowMs;
             this.continuousTrkLastStreamHa = this.telemetry.haRad;
             this.continuousTrkLastStreamVa = this.telemetry.vaRad;
-            this.continuousTrkStreamStale = false;
           } else if (!Number.isFinite(this.continuousTrkLastStreamHa)) {
             this.continuousTrkLastStreamHa = this.telemetry.haRad;
             this.continuousTrkLastStreamVa = this.telemetry.vaRad;
           }
-          if (!this.continuousTrkStreamStale || sdChanged || angleChanged) {
-            this.telemetry.sd = ev.sd;
-            this.bumpSdSeq();
-            this.telemetry.hd = Math.abs(this.telemetry.sd * Math.sin(this.telemetry.vaRad));
-            this.telemetry.vd = this.telemetry.sd * Math.cos(this.telemetry.vaRad);
-            gotTrackingSd = true;
-          }
+          this.telemetry.sd = ev.sd;
+          this.bumpSdSeq();
+          this.telemetry.hd = Math.abs(this.telemetry.sd * Math.sin(this.telemetry.vaRad));
+          this.telemetry.vd = this.telemetry.sd * Math.cos(this.telemetry.vaRad);
+          gotTrackingSd = true;
           this.continuousTrkConsecutiveLockLoss = 0;
           this.telemetry.lastMeasureError = undefined;
         }
@@ -1767,6 +1750,7 @@ export class TrimbleS5Driver {
         this.log('SYS', reason);
         this.ftConnectConnected = false;
         this.ftInitialSettingsApplied = false;
+        this.trackingExplicitByUser = false;
         this.tracklightExplicitByUser = false;
         this.continuousTrkToken += 1;
         this.continuousTrkActive = false;
@@ -1823,8 +1807,12 @@ export class TrimbleS5Driver {
       this.telemetry.tracklight = this.tracklightExplicitByUser ? ev.guideLight : false;
     }
     if (typeof ev.targetLockMode === 'number') {
-      this.telemetry.trackingMode =
-        ev.targetLockMode === 0 ? 'MANUAL' : ev.targetLockMode === 2 ? 'FINELOCK' : 'AUTOLOCK';
+      if (ev.targetLockMode === 0 || !this.trackingExplicitByUser) {
+        this.telemetry.trackingMode = 'MANUAL';
+        this.telemetry.prismLocked = false;
+      } else {
+        this.telemetry.trackingMode = ev.targetLockMode === 2 ? 'FINELOCK' : 'AUTOLOCK';
+      }
     }
     if (ev.targetType === 0 || ev.targetType === 1 || ev.targetType === 2) {
       this.ftConnectActiveTargetType = ev.targetType;
@@ -1851,7 +1839,7 @@ export class TrimbleS5Driver {
         }
         if (this.telemetry.edmMode === 'DR') {
           this.telemetry.edmMode = 'STD';
-          this.telemetry.trackingMode = this.preDrTrackingMode ?? 'AUTOLOCK';
+          this.telemetry.trackingMode = this.preDrTrackingMode ?? 'MANUAL';
           this.preDrTrackingMode = null;
         }
       }
@@ -1998,9 +1986,12 @@ export class TrimbleS5Driver {
         this.lastWireTxAt = Date.now();
         this.jogHoldWanted = false;
         this.telemetry.laserPointer = false;
+        this.trackingExplicitByUser = false;
         this.tracklightExplicitByUser = false;
         this.telemetry.tracklight = false;
         this.telemetry.laserPlummet = false;
+        this.telemetry.trackingMode = 'MANUAL';
+        this.telemetry.prismLocked = false;
         this.telemetry.lastMeasureError = undefined;
         this.resetHardwareTiltState();
 
@@ -3312,7 +3303,7 @@ export class TrimbleS5Driver {
       this.telemetry.targetKind = 'nonprism';
     } else {
       if (prevEdm === 'DR') {
-        this.telemetry.trackingMode = prevPreDr ?? 'AUTOLOCK';
+        this.telemetry.trackingMode = prevPreDr ?? 'MANUAL';
         this.preDrTrackingMode = null;
       }
       if (this.ftConnectActiveTargetType === 1) {
@@ -3547,6 +3538,7 @@ export class TrimbleS5Driver {
     const prevMode = this.telemetry.trackingMode;
     const prevLocked = this.telemetry.prismLocked;
     this.telemetry.trackingMode = mode;
+    this.trackingExplicitByUser = mode !== 'MANUAL';
     if (mode === 'MANUAL') {
       this.manualUnlockGraceUntil = Date.now() + 2200;
       this.telemetry.prismLocked = false;
@@ -3598,6 +3590,7 @@ export class TrimbleS5Driver {
         const msg = (err as Error).message;
         this.telemetry.trackingMode = prevMode;
         this.telemetry.prismLocked = prevLocked;
+        this.trackingExplicitByUser = prevMode !== 'MANUAL';
         this.telemetry.lastWarning = `追尾モード切替失敗: ${msg}`;
         this.log('SYS', `FTConnect 追尾モードエラー: ${msg}`);
       }
@@ -3786,6 +3779,7 @@ export class TrimbleS5Driver {
     this.continuousTrkActive = true;
     this.continuousTrkShotCallback = onShot ?? null;
     this.continuousTrkLastStreamSdAt = 0;
+    this.continuousTrkLastStreamAngleAt = 0;
     this.continuousTrkLastStreamSd = Number.NaN;
     this.continuousTrkLastStreamHa = Number.NaN;
     this.continuousTrkLastStreamVa = Number.NaN;
@@ -3798,8 +3792,10 @@ export class TrimbleS5Driver {
     const prevTrackingMode = this.telemetry.trackingMode;
     const desiredTrackingMode: TrackingMode =
       prevTrackingMode === 'FINELOCK' ? 'FINELOCK' : 'AUTOLOCK';
+    this.telemetry.lastMeasureError = undefined;
     if (!isNonPrism) {
       this.manualUnlockGraceUntil = 0;
+      this.trackingExplicitByUser = this.telemetry.targetKind !== 'sheet';
       if (this.telemetry.edmMode !== 'TRK') {
         this.preTrkEdmMode = this.telemetry.edmMode;
       }
@@ -3861,23 +3857,28 @@ export class TrimbleS5Driver {
         await new Promise((r) => setTimeout(r, 180));
         continue;
       }
-      // Keep FTConnect MSG_TRACKING_START(10550) running while 10556 packets arrive freshly;
-      // do NOT kill 10550 merely because the prism paused still. Only fall back to direct
-      // OBSERVE_VHSD(10500) if 10556 goes silent >=1800ms OR angle moved >0.3° while SD froze >=1500ms.
+      // Keep FTConnect MSG_TRACKING_START(10550) running ONLY while 10556 delivers both fresh SD
+      // and fresh HA angles (so left/right guidance updates live). Otherwise immediately stop
+      // waiting on 10556 and stay on direct OBSERVE_VHSD(10500) + monitoring(10810).
       if (this.mode === 'android_ftconnect' && ftTrackingStarted && !this.continuousTrkStreamStale) {
         if (!waitedForInitialStream) {
           waitedForInitialStream = true;
-          const deadline = trkLoopStartAt + 1400;
+          const deadline = trkLoopStartAt + 2000;
           while (
             this.continuousTrkActive &&
             myToken === this.continuousTrkToken &&
-            this.continuousTrkLastStreamSdAt < trkLoopStartAt &&
+            (this.continuousTrkLastStreamSdAt < trkLoopStartAt ||
+              this.continuousTrkLastStreamAngleAt < trkLoopStartAt) &&
             Date.now() < deadline
           ) {
             await new Promise((r) => setTimeout(r, 80));
           }
           if (!this.continuousTrkActive || myToken !== this.continuousTrkToken) break;
-          if (this.continuousTrkLastStreamSdAt < trkLoopStartAt) {
+          if (
+            this.continuousTrkLastStreamSdAt < trkLoopStartAt ||
+            this.continuousTrkLastStreamAngleAt < trkLoopStartAt
+          ) {
+            ftTrackingStarted = false;
             this.continuousTrkStreamStale = true;
             this.continuousTrkForceDirectObserve = true;
           }
@@ -3886,7 +3887,10 @@ export class TrimbleS5Driver {
           const now = Date.now();
           const streamSilent =
             this.continuousTrkLastStreamSdAt < trkLoopStartAt ||
-            now - this.continuousTrkLastStreamSdAt >= 1800;
+            now - this.continuousTrkLastStreamSdAt >= 1100;
+          const streamAngleSilent =
+            this.continuousTrkLastStreamAngleAt < trkLoopStartAt ||
+            now - this.continuousTrkLastStreamAngleAt >= 1200;
           const angleMovedSinceSdChange =
             (Number.isFinite(this.continuousTrkLastStreamHa) &&
               Math.abs(signedAngleDiffRad(this.telemetry.haRad, this.continuousTrkLastStreamHa)) >
@@ -3897,35 +3901,35 @@ export class TrimbleS5Driver {
           const sdFrozenWhileMoving =
             angleMovedSinceSdChange &&
             this.continuousTrkLastStreamChangedAt >= trkLoopStartAt &&
-            now - this.continuousTrkLastStreamChangedAt >= 1500;
-          if (!streamSilent && !sdFrozenWhileMoving) {
+            now - this.continuousTrkLastStreamChangedAt >= 1200;
+          if (!streamSilent && !streamAngleSilent && !sdFrozenWhileMoving) {
             await new Promise((r) => setTimeout(r, 120));
             continue;
           }
+          ftTrackingStarted = false;
+          this.continuousTrkStreamStale = true;
           this.continuousTrkForceDirectObserve = true;
         } else {
+          ftTrackingStarted = false;
           this.continuousTrkForceDirectObserve = true;
         }
       } else {
         this.continuousTrkForceDirectObserve = true;
       }
 
-      const prevStreamSd = this.continuousTrkLastStreamSd;
-      const prevStreamSdAt = this.continuousTrkLastStreamSdAt;
       const shot = await this.measureSingle();
       if (!this.continuousTrkActive || myToken !== this.continuousTrkToken) break;
-      if (
-        this.continuousTrkForceDirectObserve &&
-        shot.sd > 0.001 &&
-        !shot.lastMeasureError &&
-        (prevStreamSdAt < trkLoopStartAt ||
-          Date.now() - prevStreamSdAt >= 1800 ||
-          (Number.isFinite(prevStreamSd) && Math.abs(shot.sd - prevStreamSd) > 0.003))
-      ) {
-        this.continuousTrkStreamStale = true;
-      }
       onShot?.(shot);
-      const pauseMs = this.mode === 'simulator' ? 240 : shot.lastMeasureError ? 250 : 150;
+      const pauseMs =
+        this.mode === 'simulator'
+          ? 240
+          : this.mode === 'android_ftconnect' && this.continuousTrkForceDirectObserve
+          ? shot.lastMeasureError
+            ? 500
+            : 450
+          : shot.lastMeasureError
+          ? 250
+          : 150;
       await new Promise((r) => setTimeout(r, pauseMs));
     }
   }
@@ -3948,9 +3952,10 @@ export class TrimbleS5Driver {
     }
     if (!wasActive) return;
     this.log('TX', 'TRK自動連続測距を停止');
+    const shouldRestoreManual = restoreMode && savedTrk === 'MANUAL';
     if (restoreMode && this.telemetry.edmMode === 'TRK' && savedEdm) {
       this.telemetry.edmMode = savedEdm;
-      if (savedTrk && (savedTrk !== 'MANUAL' || !this.telemetry.prismLocked)) {
+      if (savedTrk && savedTrk !== 'MANUAL') {
         this.telemetry.trackingMode = savedTrk;
       }
     }
@@ -3966,6 +3971,9 @@ export class TrimbleS5Driver {
           }
         }
       }
+    }
+    if (shouldRestoreManual) {
+      await this.setTrackingMode('MANUAL', true);
     }
     this.emitTelemetry();
   }
@@ -4074,16 +4082,34 @@ export class TrimbleS5Driver {
         }
         // Compatibility fallback for older APK bridge without ftConnectDiagonalJog:
         // prefer simultaneous ftConnectTurnBy (10920), else stop-between-axes alternating joystick.
-        const stepSec = speedTier === 3 ? 1.0 : speedTier === 2 ? 0.85 : 0.55;
-        const maxStepDeg = speedTier === 3 ? 32 : speedTier === 2 ? 16 : 5;
+        const stepSec = speedTier === 3 ? 0.9 : speedTier === 2 ? 0.8 : 0.55;
+        const maxStepDeg = speedTier === 3 ? 24 : speedTier === 2 ? 14 : 5.5;
         const stepHaDeg = Math.max(-maxStepDeg, Math.min(maxStepDeg, clampedHaDegPerSec * stepSec));
         const stepVaDeg = Math.max(-maxStepDeg, Math.min(maxStepDeg, effVaDegPerSec * stepSec));
+        const moveAngleDeg = Math.max(Math.abs(stepHaDeg), Math.abs(stepVaDeg));
+        const estMoveMs = Math.max(
+          450,
+          Math.min(2200, (moveAngleDeg / Math.max(0.5, maxSpd)) * 1100 + 300)
+        );
+        const sleepInterruptible = async (totalMs: number) => {
+          const endAt = Date.now() + totalMs;
+          while (
+            Date.now() < endAt &&
+            myHoldSeq === this.jogHoldSeq &&
+            this.jogHoldWanted &&
+            this.ftConnectConnected
+          ) {
+            await new Promise((r) => setTimeout(r, Math.min(45, Math.max(10, endAt - Date.now()))));
+          }
+        };
         let useAltFallback = !bridge?.ftConnectTurnBy;
+        let turnBySucceededOnce = false;
         let turnByFailCount = 0;
         let sendHaNext = true;
         const burstMs = speedTier === 3 ? 580 : speedTier === 2 ? 480 : 300;
         while (myHoldSeq === this.jogHoldSeq && this.jogHoldWanted && this.ftConnectConnected) {
           if (!useAltFallback && bridge?.ftConnectTurnBy) {
+            const t0 = Date.now();
             try {
               const res = await this.callFtConnectRpc(
                 (reqId) =>
@@ -4092,20 +4118,31 @@ export class TrimbleS5Driver {
               );
               if (res.ok === false) {
                 turnByFailCount += 1;
-                if (turnByFailCount >= 2) {
+                const maxRetries = turnBySucceededOnce ? 3 : 1;
+                if (turnByFailCount > maxRetries) {
                   useAltFallback = true;
+                  bridge?.ftConnectStop?.();
+                  await sleepInterruptible(200);
                 } else {
-                  await new Promise((r) => setTimeout(r, 120));
+                  await sleepInterruptible(turnBySucceededOnce ? 220 + (turnByFailCount - 1) * 100 : 140);
                 }
                 continue;
               }
+              turnBySucceededOnce = true;
               turnByFailCount = 0;
+              const elapsedMs = Date.now() - t0;
+              const waitMs =
+                elapsedMs < estMoveMs * 0.7 ? Math.max(180, estMoveMs - elapsedMs) : 60;
+              await sleepInterruptible(waitMs);
             } catch {
               turnByFailCount += 1;
-              if (turnByFailCount >= 2) {
+              const maxRetries = turnBySucceededOnce ? 3 : 1;
+              if (turnByFailCount > maxRetries) {
                 useAltFallback = true;
+                bridge?.ftConnectStop?.();
+                await sleepInterruptible(200);
               } else {
-                await new Promise((r) => setTimeout(r, 120));
+                await sleepInterruptible(turnBySucceededOnce ? 220 + (turnByFailCount - 1) * 100 : 140);
               }
               continue;
             }
@@ -4113,11 +4150,11 @@ export class TrimbleS5Driver {
             const nextCode = sendHaNext ? dirHaCode : dirVaCode;
             sendHaNext = !sendHaNext;
             bridge?.ftConnectJoystick?.(nextCode, speedVal);
-            await new Promise((r) => setTimeout(r, burstMs));
+            await sleepInterruptible(burstMs);
             if (myHoldSeq !== this.jogHoldSeq || !this.jogHoldWanted) break;
             bridge?.ftConnectStop?.();
             // Wait long enough for Android's async stopJoystick() to complete before starting the next axis
-            await new Promise((r) => setTimeout(r, 240));
+            await sleepInterruptible(240);
           }
         }
         if (myHoldSeq === this.jogHoldSeq) {
@@ -4985,6 +5022,10 @@ export class TrimbleS5Driver {
         this.telemetry.face === 1 ? f1Va : normalizeRad(Math.PI * 2 - f1Va);
       this.telemetry.isSearching = false;
       this.telemetry.isSlewing = true;
+      this.trackingExplicitByUser = true;
+      if (this.telemetry.trackingMode === 'MANUAL') {
+        this.telemetry.trackingMode = 'AUTOLOCK';
+      }
       this.telemetry.prismLocked = true;
       this.log('RX', `PRISM_LOCKED HD=${hd.toFixed(3)}m`);
       this.emitTelemetry();
@@ -5254,7 +5295,10 @@ export class TrimbleS5Driver {
       if (this.telemetry.edmMode === 'TRK') {
         this.telemetry.edmMode = this.preTrkEdmMode ?? 'STD';
       }
-      await this.setTrackingMode('MANUAL', true);
+      const unlockOk = await this.setTrackingMode('MANUAL', true);
+      if (!unlockOk) {
+        this.log('SYS', '単発観測前の手動モード切替が未確認のまま測距を続行します');
+      }
       if (myToken === this.measureAbortedToken) {
         this.telemetry.isMeasuring = false;
         this.telemetry.lastMeasureError = this.measureAbortedSilent
@@ -5497,14 +5541,6 @@ export class TrimbleS5Driver {
           this.telemetry.vd = this.telemetry.sd * Math.cos(this.telemetry.vaRad);
           if (typeof res.prismLocked === 'boolean') {
             this.applyHardwarePrismLocked(res.prismLocked);
-          } else if (
-            hasSd &&
-            res.ok !== false &&
-            !(typeof res.error === 'string' && res.error.trim()) &&
-            this.telemetry.edmMode !== 'DR' &&
-            this.telemetry.trackingMode !== 'MANUAL'
-          ) {
-            this.telemetry.prismLocked = true;
           }
           if (typeof res.batteryPct === 'number') this.telemetry.batteryPct = res.batteryPct;
 

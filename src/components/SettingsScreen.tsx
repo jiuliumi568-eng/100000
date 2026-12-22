@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Copy,
   Cpu,
   Download,
   Eye,
@@ -264,6 +265,59 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [section, setSection] = useState<SettingsSection>(
     initialSection?.section ?? 'sound'
   );
+  const [logCopyStatus, setLogCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
+  const logCopyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (logCopyTimerRef.current !== null) {
+        window.clearTimeout(logCopyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyCommLogs = async () => {
+    if (commLogs.length === 0) return;
+    const text = commLogs
+      .slice()
+      .reverse()
+      .map((log) => `${log.timestamp} [${log.direction}] ${log.message}`)
+      .join('\n');
+    let ok = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-9999px';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        ta.setSelectionRange(0, text.length);
+        ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        ok = false;
+      }
+    }
+    setLogCopyStatus(ok ? 'copied' : 'error');
+    if (logCopyTimerRef.current !== null) {
+      window.clearTimeout(logCopyTimerRef.current);
+    }
+    logCopyTimerRef.current = window.setTimeout(() => {
+      setLogCopyStatus('idle');
+      logCopyTimerRef.current = null;
+    }, 2200);
+  };
   const [categoryMenuCollapsed, setCategoryMenuCollapsed] = useState<boolean>(() =>
     Boolean(initialSection)
   );
@@ -3331,7 +3385,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                     {linkCodePrefixEnabled ? (
                       <>
                         <Link2 className="w-3.5 h-3.5" />
-                        <span>点コード選択時に接頭語をリンク: ON</span>
+                        <span>点コード・接頭語を相互リンク: ON</span>
                       </>
                     ) : (
                       <>
@@ -4392,11 +4446,44 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   )}
                 </div>
               </div>
-              <div className="h-32 overflow-y-auto rounded bg-slate-950 text-slate-200 p-2 font-mono text-[11px] space-y-1">
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <div className="text-[11px] font-bold text-slate-600 tabular-nums">
+                  通信ログ（表示 {Math.min(commLogs.length, 200)} / 保持 {commLogs.length}件 · 最大300件）
+                </div>
+                <button
+                  type="button"
+                  disabled={commLogs.length === 0}
+                  onClick={() => {
+                    void handleCopyCommLogs();
+                  }}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-bold transition-colors disabled:opacity-40 ${
+                    logCopyStatus === 'copied'
+                      ? 'bg-emerald-600 border-emerald-700 text-white'
+                      : logCopyStatus === 'error'
+                      ? 'bg-red-50 border-red-300 text-red-700'
+                      : 'bg-slate-100 hover:bg-slate-200 border-slate-300 text-slate-800'
+                  }`}
+                >
+                  {logCopyStatus === 'copied' ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      コピーしました
+                    </>
+                  ) : logCopyStatus === 'error' ? (
+                    'コピー失敗'
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      ログをコピー
+                    </>
+                  )}
+                </button>
+              </div>
+              <div className="h-60 overflow-y-auto rounded bg-slate-950 text-slate-200 p-2 font-mono text-[11px] space-y-1">
                 {commLogs.length === 0 ? (
                   <div className="text-slate-500">通信ログはまだありません</div>
                 ) : (
-                  commLogs.slice(0, 30).map((log) => (
+                  commLogs.slice(0, 200).map((log) => (
                     <div key={log.id} className="flex gap-2">
                       <span className="text-slate-500 shrink-0">{log.timestamp}</span>
                       <span

@@ -743,6 +743,20 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
     const nextName = computeNextNameForPrefix(newPrefix);
     prefixDraftMapRef.current[newPrefix] = nextName;
     onChangeNextPointName(nextName);
+    if (!linkCodePrefixEnabled) return;
+    if (codePrefixLinks[code] === newPrefix) return;
+    const matchedCode =
+      activeFeatureCodes.find((fc) => codePrefixLinks[fc] === newPrefix) ??
+      Object.entries(codePrefixLinks).find(
+        ([fc, pf]) => pf === newPrefix && activeFeatureCodes.includes(fc)
+      )?.[0];
+    if (matchedCode) {
+      setCode(matchedCode);
+      setLastNotice(
+        `接頭語「${newPrefix === '' ? '(無)' : newPrefix}」→ 点コード「${matchedCode}」`
+      );
+      window.setTimeout(() => setLastNotice(null), 1800);
+    }
   };
 
   const handleCodeSelect = (nextCode: string) => {
@@ -3657,7 +3671,7 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
             <div className="p-3.5 space-y-3 text-xs overflow-y-auto">
               {/* Master ON / OFF toggle */}
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 space-y-2">
-                <div className="font-bold text-slate-700">点コード選択時に接頭語を自動変更</div>
+                <div className="font-bold text-slate-700">点コード・接頭語を相互に自動変更</div>
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
                     type="button"
