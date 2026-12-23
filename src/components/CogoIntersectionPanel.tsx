@@ -1,25 +1,31 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
-import {CheckCircle2, GitCommitHorizontal, Map as MapIcon, MousePointerClick, Plus, Scissors} from 'lucide-react';
+import {CheckCircle2, GitCommitHorizontal, Map as MapIcon, MousePointerClick, Plus, Scissors, Trash2} from 'lucide-react';
 import {
   BackgroundMapType,
   GisLayer,
   LINE_COLOR_PRESETS,
   MapOverlayConfig,
   S5Telemetry,
+  SavedAreaRecord,
   StationSetup,
   SurveyLine,
   SurveyPoint,
 } from '../types/survey';
 import {
+  adjustEdgePointForTargetArea,
   calcAzimuthAndDist,
   calcExtensionOffset,
   calcFourPointIntersection,
   calcPerpendicularPoint,
   calcPolygonArea,
   degToRad,
+  EdgePointRef,
+  evalEdgePoint,
   formatDMS,
   PolygonSplitResult,
+  projectLocationToPolygonEdge,
   resolveUniquePointName,
+  solveEdgePointsAreaSplit,
   solveHingeAreaSplit,
   solveParallelAreaSplit,
   splitPolygonByLine,
@@ -40,12 +46,15 @@ interface CogoIntersectionPanelProps {
   mapOverlay?: MapOverlayConfig | null;
   gisLayers?: GisLayer[];
   gisMaxDisplaySpanM?: number;
+  savedAreas?: SavedAreaRecord[];
+  onSaveArea?: (area: Omit<SavedAreaRecord, 'id' | 'createdAt'>) => void;
+  onDeleteArea?: (id: string) => void;
   onSaveCalculatedPoint: (pt: Omit<SurveyPoint, 'id' | 'createdAt'>) => SurveyPoint | void;
   onCreateLine?: (line: Omit<SurveyLine, 'id'>) => void;
 }
 
-type PickSlot = 'p1' | 'p2' | 'p3' | 'p4' | 'area' | 'split1' | 'split2';
-type AreaSplitMethod = 'parallel' | 'hinge' | 'two_pt';
+type PickSlot = 'p1' | 'p2' | 'p3' | 'p4' | 'area' | 'split1' | 'split2' | 'edge1' | 'edge2';
+type AreaSplitMethod = 'parallel' | 'hinge' | 'two_pt' | 'edge_free';
 
 function nextCalcPointName(current: string): string {
   const m = current.match(/^(.*?)(\d+)$/);
@@ -103,6 +112,9 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
   mapOverlay = null,
   gisLayers = [],
   gisMaxDisplaySpanM = 2500,
+  savedAreas = [],
+  onSaveArea,
+  onDeleteArea,
   onSaveCalculatedPoint,
   onCreateLine,
 }) => {
@@ -113,6 +125,7 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
   const [p4Id, setP4Id] = useState(points[3]?.id ?? points[1]?.id ?? points[0]?.id ?? '');
   const [activePickSlot, setActivePickSlot] = useState<PickSlot>('p1');
   const [showMap, setShowMap] = useState<boolean>(true);
+  const [extOrigin, setExtOrigin] = useState<'p1' | 'p2'>('p1');
   const [distAlong, setDistAlong] = useState('10.000');
   const [offsetRight, setOffsetRight] = useState('0.000');
 
@@ -125,6 +138,7 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
 
   const [saveName, setSaveName] = useState('CALC-1');
   const [areaIds, setAreaIds] = useState<string[]>([]);
+  const [areaNameInput, setAreaNameInput] = useState<string>(() => `区域-${(savedAreas?.length ?? 0) + 1}`);
   const [areaLineColor, setAreaLineColor] = useState<string | null>(null);
   const [showAreaDivider, setShowAreaDivider] = useState<boolean>(false);
   const [splitMethod, setSplitMethod] = useState<AreaSplitMethod>('parallel');
@@ -139,6 +153,10 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
   const [splitTargetAreaInput, setSplitTargetAreaInput] = useState<string>('');
   const [splitPt1Id, setSplitPt1Id] = useState<string>('');
   const [splitPt2Id, setSplitPt2Id] = useState<string>('');
+  const [splitEdge1, setSplitEdge1] = useState<EdgePointRef>({edgeIdx: 0, t: 0.5});
+  const [splitEdge2, setSplitEdge2] = useState<EdgePointRef>({edgeIdx: 2, t: 0.5});
+  const [splitEdgeSide, setSplitEdgeSide] = useState<'side1' | 'side2'>('side1');
+  const [splitEdgeAdjustMsg, setSplitEdgeAdjustMsg] = useState<string | null>(null);
   const [splitSavePrefix, setSplitSavePrefix] = useState<string>('DIV-1');
   const [splitLineColor, setSplitLineColor] = useState<string>('#2563EB');
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
@@ -206,13 +224,11 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
 
   const extResult = useMemo(() => {
     if (!p1 || !p2) return null;
-    return calcExtensionOffset(
-      p1,
-      p2,
-      parseFloat(distAlong) || 0,
-      parseFloat(offsetRight) || 0
-    );
-  }, [p1, p2, distAlong, offsetRight]);
+    const baseLen = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    const inputDist = parseFloat(distAlong) || 0;
+    const distFromP1 = extOrigin === 'p2' ? baseLen + inputDist : inputDist;
+    return calcExtensionOffset(p1, p2, distFromP1, parseFloat(offsetRight) || 0);
+  }, [p1, p2, extOrigin, distAlong, offsetRight]);
 
   const areaPoints = useMemo(
     () =>
@@ -240,6 +256,12 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
     }
     if (splitBaseEdgeIdx >= areaPoints.length) setSplitBaseEdgeIdx(0);
     if (splitHingeIdx >= areaPoints.length) setSplitHingeIdx(0);
+    if (splitEdge1.edgeIdx >= areaPoints.length) {
+      setSplitEdge1({edgeIdx: 0, t: 0.5});
+    }
+    if (splitEdge2.edgeIdx >= areaPoints.length) {
+      setSplitEdge2({edgeIdx: Math.floor(areaPoints.length / 2), t: 0.5});
+    }
     if (!points.some((p) => p.id === splitPt1Id)) setSplitPt1Id(areaPoints[0].id);
     if (!points.some((p) => p.id === splitPt2Id)) {
       setSplitPt2Id(areaPoints[Math.floor(areaPoints.length / 2)].id);
@@ -248,8 +270,11 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
     if (polyKey !== lastAreaPolyKeyRef.current && areaResult.areaM2 > 0) {
       lastAreaPolyKeyRef.current = polyKey;
       setSplitTargetAreaInput(fmtArea(areaResult.areaM2 / 2));
+      setSplitEdge1({edgeIdx: 0, t: 0.5});
+      setSplitEdge2({edgeIdx: Math.floor(areaPoints.length / 2), t: 0.5});
+      setSplitEdgeAdjustMsg(null);
     }
-  }, [areaPoints, areaResult.areaM2, points, splitBaseEdgeIdx, splitHingeIdx, splitPt1Id, splitPt2Id]);
+  }, [areaPoints, areaResult.areaM2, points, splitBaseEdgeIdx, splitHingeIdx, splitEdge1.edgeIdx, splitEdge2.edgeIdx, splitPt1Id, splitPt2Id]);
 
   const splitResult: (PolygonSplitResult & {metaLabel?: string}) | null = useMemo(() => {
     if (mode !== 'area' || !showAreaDivider || areaPoints.length < 3 || areaResult.areaM2 <= 1e-6) {
@@ -295,6 +320,28 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
       };
     }
 
+    if (splitMethod === 'edge_free') {
+      const res = solveEdgePointsAreaSplit({
+        poly,
+        p1: splitEdge1,
+        p2: splitEdge2,
+        keepSide: splitEdgeSide,
+      });
+      if (!res) return null;
+      const e1 = splitEdge1.edgeIdx % areaPoints.length;
+      const e2 = splitEdge2.edgeIdx % areaPoints.length;
+      const a1 = areaPoints[e1];
+      const b1 = areaPoints[(e1 + 1) % areaPoints.length];
+      const a2 = areaPoints[e2];
+      const b2 = areaPoints[(e2 + 1) % areaPoints.length];
+      const len1 = Math.hypot(b1.x - a1.x, b1.y - a1.y);
+      const len2 = Math.hypot(b2.x - a2.x, b2.y - a2.y);
+      return {
+        ...res,
+        metaLabel: `辺${a1.name}→${b1.name}(${fmtDist(splitEdge1.t * len1)}m) — 辺${a2.name}→${b2.name}(${fmtDist(splitEdge2.t * len2)}m)`,
+      };
+    }
+
     // two_pt
     const ptA = points.find((p) => p.id === splitPt1Id);
     const ptB = points.find((p) => p.id === splitPt2Id);
@@ -323,6 +370,9 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
     splitHingeSide,
     splitHingeMode,
     splitHingeAngleDeg,
+    splitEdge1,
+    splitEdge2,
+    splitEdgeSide,
     points,
     splitPt1Id,
     splitPt2Id,
@@ -356,6 +406,13 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
         {slot: 'p2', label: '方向 P2'},
       ];
     }
+    if (showAreaDivider && splitMethod === 'edge_free') {
+      return [
+        {slot: 'edge1', label: '辺上 端点1'},
+        {slot: 'edge2', label: '辺上 端点2'},
+        {slot: 'area', label: '求積頂点'},
+      ];
+    }
     if (showAreaDivider && splitMethod === 'two_pt') {
       return [
         {slot: 'area', label: '求積頂点'},
@@ -368,6 +425,25 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
 
   const handlePickPointFromMap = (pt: SurveyPoint) => {
     if (mode === 'area') {
+      if (
+        showAreaDivider &&
+        splitMethod === 'edge_free' &&
+        (activePickSlot === 'edge1' || activePickSlot === 'edge2') &&
+        areaPoints.length >= 3
+      ) {
+        const vIdx = areaPoints.findIndex((ap) => ap.id === pt.id);
+        if (vIdx >= 0) {
+          if (activePickSlot === 'edge1') {
+            setSplitEdge1({edgeIdx: vIdx, t: 0});
+            setActivePickSlot('edge2');
+          } else {
+            setSplitEdge2({edgeIdx: vIdx, t: 0});
+            setActivePickSlot('edge1');
+          }
+          setSplitEdgeAdjustMsg(null);
+          return;
+        }
+      }
       if (showAreaDivider && splitMethod === 'two_pt' && activePickSlot === 'split1') {
         setSplitPt1Id(pt.id);
         setActivePickSlot('split2');
@@ -400,6 +476,71 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
       const next = slotList[(curIdx + 1) % slotList.length];
       setActivePickSlot(next.slot);
     }
+  };
+
+  const handlePickLocationFromMap = (loc: {x: number; y: number}) => {
+    if (
+      mode !== 'area' ||
+      !showAreaDivider ||
+      splitMethod !== 'edge_free' ||
+      areaPoints.length < 3
+    ) {
+      return;
+    }
+    if (activePickSlot !== 'edge1' && activePickSlot !== 'edge2') return;
+    const poly = areaPoints.map((p) => ({x: p.x, y: p.y, z: p.z}));
+    const proj = projectLocationToPolygonEdge(poly, loc);
+    if (!proj) return;
+    if (activePickSlot === 'edge1') {
+      setSplitEdge1({edgeIdx: proj.edgeIdx, t: proj.t});
+      setActivePickSlot('edge2');
+    } else {
+      setSplitEdge2({edgeIdx: proj.edgeIdx, t: proj.t});
+      setActivePickSlot('edge1');
+    }
+    setSplitEdgeAdjustMsg(null);
+  };
+
+  const handleAdjustEdgeEndpoint = (which: 'edge1' | 'edge2') => {
+    if (areaPoints.length < 3 || areaResult.areaM2 <= 1e-6) return;
+    const targetVal = parseFloat(splitTargetAreaInput);
+    if (!Number.isFinite(targetVal) || targetVal <= 0 || targetVal >= areaResult.areaM2) {
+      setSplitEdgeAdjustMsg(
+        `目標面積は 0 〜 ${fmtArea(areaResult.areaM2)} m² の範囲で入力してください`
+      );
+      return;
+    }
+    const poly = areaPoints.map((p) => ({x: p.x, y: p.y, z: p.z}));
+    const res = adjustEdgePointForTargetArea({
+      poly,
+      fixed: which === 'edge1' ? splitEdge2 : splitEdge1,
+      moveEdgeIdx: which === 'edge1' ? splitEdge1.edgeIdx : splitEdge2.edgeIdx,
+      moveIsP1: which === 'edge1',
+      targetAreaM2: targetVal,
+      keepSide: splitEdgeSide,
+    });
+    if (!res) {
+      setSplitEdgeAdjustMsg('調整計算に失敗しました（別の辺を選択してください）');
+      return;
+    }
+    if (!res.ok) {
+      setSplitEdgeAdjustMsg(
+        `この辺で調整できる範囲: ${fmtArea(res.minAreaM2)} 〜 ${fmtArea(res.maxAreaM2)} m²（別の辺を選ぶか目標値を変更）`
+      );
+      return;
+    }
+    const movedEdgeIdx = which === 'edge1' ? splitEdge1.edgeIdx : splitEdge2.edgeIdx;
+    const a = areaPoints[movedEdgeIdx % areaPoints.length];
+    const b = areaPoints[(movedEdgeIdx + 1) % areaPoints.length];
+    const edgeLen = Math.hypot(b.x - a.x, b.y - a.y);
+    if (which === 'edge1') setSplitEdge1({edgeIdx: movedEdgeIdx, t: res.t});
+    else setSplitEdge2({edgeIdx: movedEdgeIdx, t: res.t});
+    setSplitEdgeAdjustMsg(null);
+    showNotice(
+      `${which === 'edge1' ? '端点1' : '端点2'}を ${a.name}→${b.name} の ${fmtDist(
+        res.t * edgeLen
+      )}m に調整しました (区域A ${fmtArea(res.result.areaAM2)}m²)`
+    );
   };
 
   const pickedPointBadges = useMemo(() => {
@@ -464,7 +605,8 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
       if (p1 && perpResult) segs.push({from: p1, to: perpResult, dashed: true, color: '#0284C7'});
     } else if (mode === 'ext') {
       if (p1 && p2) segs.push({from: p1, to: p2, color: '#0284C7'});
-      if (p2 && extResult) segs.push({from: p2, to: extResult, dashed: true, color: '#D97706'});
+      const extStart = extOrigin === 'p2' ? p2 : p1;
+      if (extStart && extResult) segs.push({from: extStart, to: extResult, dashed: true, color: '#D97706'});
     } else if (mode === 'area' && areaPoints.length >= 2) {
       const boundColor = areaLineColor || '#DC2626';
       for (let i = 0; i < areaPoints.length - 1; i++) {
@@ -479,6 +621,24 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
         });
       }
       if (splitResult) {
+        if (splitMethod === 'edge_free' && areaPoints.length >= 3) {
+          const e1 = splitEdge1.edgeIdx % areaPoints.length;
+          const e2 = splitEdge2.edgeIdx % areaPoints.length;
+          segs.push({
+            from: areaPoints[e1],
+            to: areaPoints[(e1 + 1) % areaPoints.length],
+            dashed: true,
+            color: '#D97706',
+          });
+          if (e2 !== e1) {
+            segs.push({
+              from: areaPoints[e2],
+              to: areaPoints[(e2 + 1) % areaPoints.length],
+              dashed: true,
+              color: '#059669',
+            });
+          }
+        }
         if (splitMethod === 'two_pt') {
           const ptA = points.find((p) => p.id === splitPt1Id);
           const ptB = points.find((p) => p.id === splitPt2Id);
@@ -502,11 +662,14 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
     radHd,
     fourPtResult,
     perpResult,
+    extOrigin,
     extResult,
     areaPoints,
     areaLineColor,
     splitResult,
     splitMethod,
+    splitEdge1,
+    splitEdge2,
     splitPt1Id,
     splitPt2Id,
     points,
@@ -527,6 +690,12 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
     if (mode === 'ext' && extResult) {
       return {x: extResult.x, y: extResult.y, label};
     }
+    if (mode === 'area' && splitMethod === 'edge_free' && areaPoints.length >= 3) {
+      const poly = areaPoints.map((p) => ({x: p.x, y: p.y, z: p.z}));
+      const isE2 = activePickSlot === 'edge2';
+      const pt = evalEdgePoint(poly, isE2 ? splitEdge2 : splitEdge1);
+      return {x: pt.x, y: pt.y, label: isE2 ? '端点2' : '端点1'};
+    }
     if (mode === 'area' && splitResult && splitResult.cutSegments.length > 0) {
       const firstSeg = splitResult.cutSegments[0];
       const pt =
@@ -534,7 +703,22 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
       return {x: pt.x, y: pt.y, label: splitSavePrefix.trim() || 'DIV'};
     }
     return null;
-  }, [mode, saveName, radialResult, radHd, fourPtResult, perpResult, extResult, splitResult, splitSavePrefix]);
+  }, [
+    mode,
+    saveName,
+    radialResult,
+    radHd,
+    fourPtResult,
+    perpResult,
+    extResult,
+    splitMethod,
+    areaPoints,
+    activePickSlot,
+    splitEdge1,
+    splitEdge2,
+    splitResult,
+    splitSavePrefix,
+  ]);
 
   const activeSlotLabel =
     slotList.find((s) => s.slot === activePickSlot)?.label ?? slotList[0]?.label ?? '';
@@ -767,15 +951,29 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
               mapOverlay={mapOverlay}
               gisLayers={gisLayers}
               gisMaxDisplaySpanM={gisMaxDisplaySpanM}
+              savedAreas={savedAreas}
               hideTopToolbar={true}
               hidePointPopup={true}
               compactToolbar={true}
               pickModeLabel={
-                mode === 'area' && activePickSlot === 'area'
+                mode === 'area' &&
+                showAreaDivider &&
+                splitMethod === 'edge_free' &&
+                (activePickSlot === 'edge1' || activePickSlot === 'edge2')
+                  ? `辺上をタップして [${activePickSlot === 'edge1' ? '端点1' : '端点2'}] の位置を指定`
+                  : mode === 'area' && activePickSlot === 'area'
                   ? `図面の点を順にタップして求積頂点を追加/解除 (${areaPoints.length}点選択中)`
                   : `図面の点をタップして [${activeSlotLabel}] に設定`
               }
               onPickPointOnMap={handlePickPointFromMap}
+              onPickLocationOnMap={
+                mode === 'area' &&
+                showAreaDivider &&
+                splitMethod === 'edge_free' &&
+                (activePickSlot === 'edge1' || activePickSlot === 'edge2')
+                  ? handlePickLocationFromMap
+                  : undefined
+              }
               pickedPointBadges={pickedPointBadges}
               previewLineSegments={previewLineSegments}
               previewPoint={previewPoint}
@@ -988,15 +1186,41 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
 
           {mode === 'ext' && (
             <>
-              <div className="text-[11px] font-bold text-slate-700">
-                P1→P2 方向の延長距離・幅員オフセット点を算出
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span className="text-[11px] font-bold text-slate-700">
+                  P1→P2 方向の延長距離・幅員オフセット点を算出
+                </span>
+                <div className="inline-flex rounded-lg bg-slate-200 p-0.5 border border-slate-300">
+                  <button
+                    type="button"
+                    onClick={() => setExtOrigin('p1')}
+                    className={`px-2 py-0.5 rounded text-[11px] font-extrabold whitespace-nowrap ${
+                      extOrigin === 'p1'
+                        ? 'bg-[#FACC15] text-slate-950 shadow-2xs'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    P1から延長
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExtOrigin('p2')}
+                    className={`px-2 py-0.5 rounded text-[11px] font-extrabold whitespace-nowrap ${
+                      extOrigin === 'p2'
+                        ? 'bg-[#FACC15] text-slate-950 shadow-2xs'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    P2から延長
+                  </button>
+                </div>
               </div>
               <div className="grid grid-cols-2 gap-1.5">
                 {renderSelect('p1', '基点 P1', p1Id, setP1Id)}
                 {renderSelect('p2', '方向点 P2', p2Id, setP2Id)}
                 <div>
                   <label className="block text-[10.5px] text-slate-500 mb-0.5">
-                    P1からの距離 (m)
+                    {extOrigin === 'p2' ? 'P2からの延長距離 (m)' : 'P1からの距離 (m)'}
                   </label>
                   <input
                     type="number"
@@ -1019,6 +1243,344 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
                   />
                 </div>
               </div>
+              {(() => {
+                const dVal = parseFloat(distAlong) || 0;
+                const sVal = parseFloat(offsetRight) || 0;
+                const baseLen = p1 && p2 ? Math.hypot(p2.x - p1.x, p2.y - p1.y) : 0;
+                const fromP2 = extOrigin === 'p2';
+                const W = 380;
+                const H = 192;
+                const y0 = 96;
+
+                // Dynamic horizontal spacing so the diagram fills the full width cleanly
+                let p1x = 58;
+                let p2x = 202;
+                let ex = 318;
+                if (dVal === 0) {
+                  p1x = 76;
+                  p2x = 304;
+                  ex = fromP2 ? p2x : p1x;
+                } else if (!fromP2 && dVal > 0) {
+                  if (baseLen > 0 && dVal <= baseLen) {
+                    p1x = 52;
+                    p2x = 324;
+                    const ratio = Math.max(0.24, Math.min(0.76, dVal / baseLen));
+                    ex = p1x + (p2x - p1x) * ratio;
+                  } else {
+                    p1x = 46;
+                    p2x = 186;
+                    ex = 324;
+                  }
+                } else if (!fromP2 && dVal < 0) {
+                  p1x = 176;
+                  p2x = 326;
+                  ex = 52;
+                } else if (fromP2 && dVal > 0) {
+                  p1x = 46;
+                  p2x = 186;
+                  ex = 324;
+                } else {
+                  // fromP2 && dVal < 0
+                  if (baseLen > 0 && Math.abs(dVal) <= baseLen) {
+                    p1x = 52;
+                    p2x = 324;
+                    const ratio = Math.max(0.24, Math.min(0.76, Math.abs(dVal) / baseLen));
+                    ex = p2x - (p2x - p1x) * ratio;
+                  } else {
+                    p1x = 176;
+                    p2x = 326;
+                    ex = 52;
+                  }
+                }
+
+                const ox = fromP2 ? p2x : p1x;
+                const hasExt = Math.abs(ex - ox) > 2;
+                const hasSide = Math.abs(sVal) > 0.0001;
+                const offsetUp = sVal < 0;
+                const cy = !hasSide ? y0 : offsetUp ? 48 : 144;
+
+                // Dedicated outer CAD dimension track for P1-P2 so it never collides with extension/offset labels
+                const dimY = offsetUp ? 168 : 26;
+                const baseMidX = (p1x + p2x) / 2;
+                const baseLabel = baseLen > 0 ? `${fmtDist(baseLen)}m` : 'P1-P2';
+                const basePillW = Math.max(66, baseLabel.length * 8.4 + 18);
+
+                // Extension distance pill sits on the opposite side of baseline from offset
+                const extMidXRaw = (ox + ex) / 2;
+                const extLabel = `${dVal >= 0 ? '+' : ''}${fmtDist(dVal)}m`;
+                const extPillW = Math.max(62, extLabel.length * 8.4 + 18);
+                const extMidX = Math.max(extPillW / 2 + 8, Math.min(W - extPillW / 2 - 8, extMidXRaw));
+                const extPillY = offsetUp ? y0 + 28 : y0 - 28;
+
+                // Offset distance pill automatically flips left if near right edge
+                const sideLabel = `${sVal > 0 ? '右' : '左'} ${fmtDist(Math.abs(sVal))}m`;
+                const sidePillW = Math.max(72, sideLabel.length * 8.4 + 20);
+                const sideOnLeft = ex + sidePillW + 16 > W;
+                const sidePillX = sideOnLeft ? ex - sidePillW - 10 : ex + 10;
+                const sideMidY = (y0 + cy) / 2;
+
+                // Node labels sit clear of the offset vertical line and extension pill
+                const nodeLblY = offsetUp ? y0 - 15 : y0 + 24;
+                const p1NearEx = hasSide && Math.abs(ex - p1x) < 56;
+                const p2NearEx = hasSide && Math.abs(ex - p2x) < 56;
+                const p1LblAnchor: 'middle' | 'end' | 'start' = p1NearEx
+                  ? ex >= p1x ? 'end' : 'start'
+                  : 'middle';
+                const p1LblX = p1NearEx ? (ex >= p1x ? p1x - 10 : p1x + 10) : p1x;
+                const p2LblAnchor: 'middle' | 'end' | 'start' = p2NearEx
+                  ? ex <= p2x ? 'start' : 'end'
+                  : 'middle';
+                const p2LblX = p2NearEx ? (ex <= p2x ? p2x + 10 : p2x - 10) : p2x;
+
+                // Target label placement avoids edge clipping and overlapping origin node label
+                const targetLblY =
+                  !hasSide && !hasExt
+                    ? offsetUp
+                      ? y0 + 26
+                      : y0 - 16
+                    : offsetUp
+                    ? cy - 13
+                    : cy + 22;
+                const targetLblAnchor: 'middle' | 'end' | 'start' =
+                  ex > W - 46 ? 'end' : ex < 46 ? 'start' : 'middle';
+                const targetLblX = ex > W - 46 ? ex + 6 : ex < 46 ? ex - 6 : ex;
+
+                const dirSign = ex >= ox ? 1 : -1;
+                const sqSize = 9;
+                const sqY = offsetUp ? y0 - sqSize : y0 + sqSize;
+                const sqX = ex - dirSign * sqSize;
+
+                return (
+                  <div className="w-full rounded-lg border border-slate-200 bg-white overflow-hidden">
+                    <svg
+                      viewBox={`0 0 ${W} ${H}`}
+                      preserveAspectRatio="xMidYMid meet"
+                      className="w-full h-auto block"
+                    >
+                      <defs>
+                        <marker
+                          id="cogoExtBaseArrow"
+                          markerWidth="8"
+                          markerHeight="8"
+                          refX="7"
+                          refY="4"
+                          orient="auto"
+                        >
+                          <path d="M0,0 L8,4 L0,8 Z" fill="#0284C7" />
+                        </marker>
+                        <marker
+                          id="cogoExtDistArrow"
+                          markerWidth="7"
+                          markerHeight="7"
+                          refX="6"
+                          refY="3.5"
+                          orient="auto"
+                        >
+                          <path d="M0,0 L7,3.5 L0,7 Z" fill="#D97706" />
+                        </marker>
+                        <marker
+                          id="cogoExtSideArrow"
+                          markerWidth="7"
+                          markerHeight="7"
+                          refX="6"
+                          refY="3.5"
+                          orient="auto"
+                        >
+                          <path d="M0,0 L7,3.5 L0,7 Z" fill="#DC2626" />
+                        </marker>
+                      </defs>
+
+                      {/* Reference axis */}
+                      <line x1="0" y1={y0} x2={W} y2={y0} stroke="#E2E8F0" strokeWidth="1.2" strokeDasharray="4 4" />
+
+                      {/* Direction hints */}
+                      <text x="10" y="18" fontSize="11.5" fontWeight="800" fill="#64748B">左(−)</text>
+                      <text x="10" y={H - 10} fontSize="11.5" fontWeight="800" fill="#64748B">右(+)</text>
+
+                      {/* Dedicated CAD dimension line for P1-P2 base length */}
+                      <line x1={p1x} y1={y0} x2={p1x} y2={dimY} stroke="#CBD5E1" strokeWidth="1.1" strokeDasharray="2.5 2.5" />
+                      <line x1={p2x} y1={y0} x2={p2x} y2={dimY} stroke="#CBD5E1" strokeWidth="1.1" strokeDasharray="2.5 2.5" />
+                      <line x1={p1x} y1={dimY} x2={p2x} y2={dimY} stroke="#0284C7" strokeWidth="1.6" />
+                      <circle cx={p1x} cy={dimY} r="2.6" fill="#0284C7" />
+                      <circle cx={p2x} cy={dimY} r="2.6" fill="#0284C7" />
+                      <rect
+                        x={baseMidX - basePillW / 2}
+                        y={dimY - 11}
+                        width={basePillW}
+                        height={22}
+                        rx="5"
+                        fill="#E0F2FE"
+                        stroke="#0284C7"
+                        strokeWidth="1.2"
+                      />
+                      <text
+                        x={baseMidX}
+                        y={dimY + 4.5}
+                        textAnchor="middle"
+                        fontSize="12.5"
+                        fontWeight="800"
+                        fill="#0369A1"
+                        className="font-mono tabular-nums"
+                      >
+                        {baseLabel}
+                      </text>
+
+                      {/* Base line P1 -> P2 */}
+                      <line
+                        x1={p1x}
+                        y1={y0}
+                        x2={p2x - 8}
+                        y2={y0}
+                        stroke="#0284C7"
+                        strokeWidth="3.6"
+                        markerEnd="url(#cogoExtBaseArrow)"
+                      />
+
+                      {/* Extension distance segment & non-overlapping pill */}
+                      {hasExt && (
+                        <>
+                          <line
+                            x1={ox}
+                            y1={y0}
+                            x2={ex}
+                            y2={y0}
+                            stroke="#D97706"
+                            strokeWidth="3"
+                            strokeDasharray="6 3.5"
+                            markerEnd="url(#cogoExtDistArrow)"
+                          />
+                          <rect
+                            x={extMidX - extPillW / 2}
+                            y={extPillY - 11}
+                            width={extPillW}
+                            height={22}
+                            rx="5"
+                            fill="#FEF3C7"
+                            stroke="#D97706"
+                            strokeWidth="1.2"
+                          />
+                          <text
+                            x={extMidX}
+                            y={extPillY + 4.5}
+                            textAnchor="middle"
+                            fontSize="12.5"
+                            fontWeight="800"
+                            fill="#92400E"
+                            className="font-mono tabular-nums"
+                          >
+                            {extLabel}
+                          </text>
+                        </>
+                      )}
+
+                      {/* Right-angle marker + Offset distance segment & pill */}
+                      {hasSide && (
+                        <>
+                          <path
+                            d={`M${sqX},${y0} L${sqX},${sqY} L${ex},${sqY}`}
+                            fill="none"
+                            stroke="#DC2626"
+                            strokeWidth="1.5"
+                          />
+                          <line
+                            x1={ex}
+                            y1={y0}
+                            x2={ex}
+                            y2={cy}
+                            stroke="#DC2626"
+                            strokeWidth="3"
+                            strokeDasharray="5 3.5"
+                            markerEnd="url(#cogoExtSideArrow)"
+                          />
+                          <rect
+                            x={sidePillX}
+                            y={sideMidY - 11}
+                            width={sidePillW}
+                            height={22}
+                            rx="5"
+                            fill="#FEE2E2"
+                            stroke="#DC2626"
+                            strokeWidth="1.2"
+                          />
+                          <text
+                            x={sidePillX + sidePillW / 2}
+                            y={sideMidY + 4.5}
+                            textAnchor="middle"
+                            fontSize="12.5"
+                            fontWeight="800"
+                            fill="#991B1B"
+                            className="font-mono tabular-nums"
+                          >
+                            {sideLabel}
+                          </text>
+                        </>
+                      )}
+
+                      {/* P1 & P2 nodes and labels */}
+                      <circle
+                        cx={p1x}
+                        cy={y0}
+                        r={fromP2 ? 6.5 : 8.5}
+                        fill="#0284C7"
+                        stroke="#FFFFFF"
+                        strokeWidth="2"
+                      />
+                      <text
+                        x={p1LblX}
+                        y={nodeLblY}
+                        textAnchor={p1LblAnchor}
+                        fontSize="13"
+                        fontWeight="900"
+                        fill="#0F172A"
+                        stroke="#FFFFFF"
+                        strokeWidth="3.5"
+                        paintOrder="stroke"
+                      >
+                        P1{!fromP2 ? '(基点)' : ''}
+                      </text>
+
+                      <circle
+                        cx={p2x}
+                        cy={y0}
+                        r={fromP2 ? 8.5 : 6.5}
+                        fill="#16A34A"
+                        stroke="#FFFFFF"
+                        strokeWidth="2"
+                      />
+                      <text
+                        x={p2LblX}
+                        y={nodeLblY}
+                        textAnchor={p2LblAnchor}
+                        fontSize="13"
+                        fontWeight="900"
+                        fill="#0F172A"
+                        stroke="#FFFFFF"
+                        strokeWidth="3.5"
+                        paintOrder="stroke"
+                      >
+                        P2{fromP2 ? '(基点)' : ''}
+                      </text>
+
+                      {/* Target calculated point */}
+                      <circle cx={ex} cy={cy} r="8" fill="#DC2626" stroke="#FFFFFF" strokeWidth="2" />
+                      <circle cx={ex} cy={cy} r="2.6" fill="#FFFFFF" />
+                      <text
+                        x={targetLblX}
+                        y={targetLblY}
+                        textAnchor={targetLblAnchor}
+                        fontSize="13"
+                        fontWeight="900"
+                        fill="#991B1B"
+                        stroke="#FFFFFF"
+                        strokeWidth="3.5"
+                        paintOrder="stroke"
+                      >
+                        算出点
+                      </text>
+                    </svg>
+                  </div>
+                );
+              })()}
               {extResult && (
                 <div className="p-2 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
                   <div className="font-mono text-[11.5px] font-bold text-slate-900">
@@ -1198,7 +1760,100 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
                     </div>
                   </div>
                 )}
+                {onSaveArea && areaPoints.length >= 3 && areaResult.areaM2 > 0 && (
+                  <div className="flex items-center gap-1.5 pt-1 font-sans border-t border-slate-200">
+                    <input
+                      type="text"
+                      aria-label="保存する面積の名前"
+                      placeholder="区域名 (例: A工区)"
+                      value={areaNameInput}
+                      onChange={(e) => setAreaNameInput(e.target.value)}
+                      className="flex-1 min-w-0 h-8 px-2 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-900"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const finalName = areaNameInput.trim() || `区域-${savedAreas.length + 1}`;
+                        onSaveArea({
+                          name: finalName,
+                          pointIds: [...areaIds],
+                          coords: areaPoints.map((pt) => ({x: pt.x, y: pt.y, z: pt.z})),
+                          areaM2: areaResult.areaM2,
+                          tsubo: areaResult.tsubo,
+                          perimeter: areaResult.perimeter,
+                          color: areaLineColor ?? '#DC2626',
+                        });
+                        setAreaNameInput(nextCalcPointName(finalName));
+                        showNotice(`面積「${finalName}」(${fmtArea(areaResult.areaM2)} m²) を保存しました`);
+                      }}
+                      className="min-h-[32px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5 shrink-0" />
+                      <span>面積を保存</span>
+                    </button>
+                  </div>
+                )}
               </div>
+
+              {/* Saved Multiple Areas List */}
+              {savedAreas.length > 0 && (
+                <div className="rounded-lg bg-white border border-slate-200 overflow-hidden text-xs">
+                  <div className="px-2.5 py-1.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+                    <span className="font-extrabold text-slate-800">
+                      保存済み面積 ({savedAreas.length}件)
+                    </span>
+                    <span className="font-mono text-[11px] font-bold text-[#B45309] tabular-nums">
+                      合計 {fmtArea(savedAreas.reduce((s, a) => s + a.areaM2, 0))} m² (
+                      {savedAreas.reduce((s, a) => s + a.tsubo, 0).toFixed(2)}坪)
+                    </span>
+                  </div>
+                  <div className="divide-y divide-slate-200 max-h-40 overflow-y-auto">
+                    {savedAreas.map((a) => (
+                      <div
+                        key={a.id}
+                        className="px-2.5 py-1.5 flex items-center justify-between gap-2"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const validIds = a.pointIds.filter((id) => points.some((p) => p.id === id));
+                            if (validIds.length >= 3) {
+                              setAreaIds(validIds);
+                              if (a.color) setAreaLineColor(a.color);
+                              setAreaNameInput(a.name);
+                              showNotice(`「${a.name}」を表示・読込しました`);
+                            } else {
+                              showNotice(`「${a.name}」の頂点が現在の点一覧に見つかりません`);
+                            }
+                          }}
+                          className="min-w-0 flex-1 text-left flex items-center gap-2 hover:bg-amber-50/60 rounded px-1 py-0.5 -mx-1"
+                        >
+                          <span
+                            className="w-3 h-3 rounded-sm shrink-0 border border-slate-400/50"
+                            style={{backgroundColor: a.color || '#DC2626'}}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="font-extrabold text-slate-900 truncate">{a.name}</div>
+                            <div className="font-mono text-[10.5px] text-slate-600 tabular-nums truncate">
+                              {fmtArea(a.areaM2)} m² · {a.tsubo.toFixed(2)}坪 · 周長 {fmtDist(a.perimeter)}m ({a.coords.length}点)
+                            </div>
+                          </div>
+                        </button>
+                        {onDeleteArea && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteArea(a.id)}
+                            aria-label={`${a.name}を削除`}
+                            className="min-w-[30px] min-h-[30px] flex items-center justify-center text-slate-400 hover:text-red-600 shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Closed Area Divider & Target-Area Coordinate Registration */}
               {showAreaDivider && areaPoints.length >= 3 && areaResult.areaM2 > 0 && (
@@ -1214,12 +1869,13 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
                   </div>
 
                   {/* Division Method Selector */}
-                  <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-slate-200/80">
+                  <div className="grid grid-cols-4 gap-1 p-0.5 rounded-lg bg-slate-200/80">
                     {(
                       [
-                        {id: 'parallel', label: '平行線分割'},
+                        {id: 'parallel', label: '平行線'},
                         {id: 'hinge', label: '頂点回転'},
-                        {id: 'two_pt', label: '2点通過線'},
+                        {id: 'two_pt', label: '2点通過'},
+                        {id: 'edge_free', label: '辺上任意'},
                       ] as const
                     ).map((opt) => (
                       <button
@@ -1227,9 +1883,16 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
                         type="button"
                         onClick={() => {
                           setSplitMethod(opt.id);
-                          setActivePickSlot(opt.id === 'two_pt' ? 'split1' : 'area');
+                          setSplitEdgeAdjustMsg(null);
+                          setActivePickSlot(
+                            opt.id === 'two_pt'
+                              ? 'split1'
+                              : opt.id === 'edge_free'
+                              ? 'edge1'
+                              : 'area'
+                          );
                         }}
-                        className={`min-h-[30px] rounded-md text-[11px] font-extrabold transition-colors ${
+                        className={`min-h-[30px] rounded-md text-[11px] font-extrabold transition-colors whitespace-nowrap ${
                           splitMethod === opt.id
                             ? 'bg-blue-600 text-white shadow-2xs'
                             : 'text-slate-700 hover:bg-white/70'
@@ -1498,6 +2161,231 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
                     <div className="grid grid-cols-2 gap-1.5">
                       {renderSelect('split1', '分割線 通過点 1', splitPt1Id, setSplitPt1Id)}
                       {renderSelect('split2', '分割線 通過点 2', splitPt2Id, setSplitPt2Id)}
+                    </div>
+                  )}
+
+                  {splitMethod === 'edge_free' && (
+                    <div className="space-y-2">
+                      <div className="rounded-lg bg-amber-50/80 border border-amber-200 px-2 py-1 text-[10.5px] font-semibold text-amber-900">
+                        図面上の辺を直接タップするか、下のスライダー・距離入力で任意の位置を指定できます。目標面積で端点を自動調整することも可能です。
+                      </div>
+
+                      {(['edge1', 'edge2'] as const).map((slot) => {
+                        const isE1 = slot === 'edge1';
+                        const ref = isE1 ? splitEdge1 : splitEdge2;
+                        const setRef = isE1 ? setSplitEdge1 : setSplitEdge2;
+                        const eIdx = ref.edgeIdx % areaPoints.length;
+                        const ptA = areaPoints[eIdx];
+                        const ptB = areaPoints[(eIdx + 1) % areaPoints.length];
+                        const edgeLen = Math.hypot(ptB.x - ptA.x, ptB.y - ptA.y);
+                        const distFromStart = ref.t * edgeLen;
+                        const isPicking = activePickSlot === slot;
+                        return (
+                          <div
+                            key={slot}
+                            className={`rounded-lg border p-2 space-y-1.5 bg-white ${
+                              isPicking
+                                ? 'border-[#CA8A04] ring-1 ring-amber-300'
+                                : 'border-slate-200'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span
+                                className={`text-[11px] font-extrabold ${
+                                  isE1 ? 'text-amber-700' : 'text-emerald-700'
+                                }`}
+                              >
+                                {isE1 ? '端点 1 (始端)' : '端点 2 (終端)'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setActivePickSlot(slot)}
+                                className={`px-2 py-0.5 rounded text-[10px] font-extrabold border flex items-center gap-0.5 whitespace-nowrap ${
+                                  isPicking
+                                    ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950'
+                                    : 'bg-slate-100 border-slate-300 text-slate-600 hover:bg-amber-50'
+                                }`}
+                              >
+                                <MousePointerClick className="w-3 h-3" />
+                                <span>{isPicking ? '辺タップ受付中' : '図面の辺をタップ'}</span>
+                              </button>
+                            </div>
+
+                            <select
+                              value={eIdx}
+                              onChange={(e) => {
+                                setRef({edgeIdx: Number(e.target.value), t: 0.5});
+                                setSplitEdgeAdjustMsg(null);
+                              }}
+                              className="w-full h-8 px-2 rounded-lg border border-slate-300 bg-slate-50 font-bold text-xs"
+                            >
+                              {areaPoints.map((a, idx) => {
+                                const b = areaPoints[(idx + 1) % areaPoints.length];
+                                const len = Math.hypot(b.x - a.x, b.y - a.y);
+                                return (
+                                  <option key={`${slot}_${a.id}_${idx}`} value={idx}>
+                                    辺 {idx + 1}: {a.name} → {b.name} ({fmtDist(len)}m)
+                                  </option>
+                                );
+                              })}
+                            </select>
+
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="range"
+                                min={0}
+                                max={1000}
+                                value={Math.round(ref.t * 1000)}
+                                onChange={(e) => {
+                                  setRef({
+                                    edgeIdx: eIdx,
+                                    t: Math.max(0, Math.min(1, Number(e.target.value) / 1000)),
+                                  });
+                                  setSplitEdgeAdjustMsg(null);
+                                }}
+                                className="flex-1 accent-blue-600 h-2"
+                                aria-label={`${isE1 ? '端点1' : '端点2'} 辺上の位置`}
+                              />
+                              <span className="w-12 text-right font-mono text-[10.5px] font-bold text-slate-600 tabular-nums">
+                                {(ref.t * 100).toFixed(1)}%
+                              </span>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span className="text-[10px] font-bold text-slate-500 whitespace-nowrap">
+                                {ptA.name}から
+                              </span>
+                              <input
+                                type="number"
+                                step="0.01"
+                                min={0}
+                                max={Number(edgeLen.toFixed(4))}
+                                value={Number(distFromStart.toFixed(3))}
+                                onChange={(e) => {
+                                  const d = parseFloat(e.target.value);
+                                  if (Number.isFinite(d) && edgeLen > 1e-6) {
+                                    setRef({
+                                      edgeIdx: eIdx,
+                                      t: Math.max(0, Math.min(1, d / edgeLen)),
+                                    });
+                                    setSplitEdgeAdjustMsg(null);
+                                  }
+                                }}
+                                className="w-20 h-7 px-1.5 rounded border border-slate-300 bg-white font-mono text-xs font-bold text-right"
+                              />
+                              <span className="text-[10px] text-slate-500">m</span>
+                              <div className="flex items-center gap-0.5 ml-auto">
+                                {[
+                                  {label: '始点', nextT: 0},
+                                  {label: '中点', nextT: 0.5},
+                                  {label: '終点', nextT: 1},
+                                ].map((preset) => (
+                                  <button
+                                    key={preset.label}
+                                    type="button"
+                                    onClick={() => {
+                                      setRef({edgeIdx: eIdx, t: preset.nextT});
+                                      setSplitEdgeAdjustMsg(null);
+                                    }}
+                                    className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 border border-slate-300 text-[10px] font-bold text-slate-700"
+                                  >
+                                    {preset.label}
+                                  </button>
+                                ))}
+                                {([-0.1, 0.1] as const).map((delta) => (
+                                  <button
+                                    key={delta}
+                                    type="button"
+                                    onClick={() => {
+                                      if (edgeLen <= 1e-6) return;
+                                      const nextD = Math.max(
+                                        0,
+                                        Math.min(edgeLen, distFromStart + delta)
+                                      );
+                                      setRef({edgeIdx: eIdx, t: nextD / edgeLen});
+                                      setSplitEdgeAdjustMsg(null);
+                                    }}
+                                    className="px-1.5 py-0.5 rounded bg-white hover:bg-blue-50 border border-blue-200 text-[10px] font-mono font-bold text-blue-700"
+                                  >
+                                    {delta > 0 ? '+0.1' : '-0.1'}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+
+                      {/* Target Area Auto-Adjustment along Either Edge */}
+                      <div className="rounded-lg border border-blue-200 bg-white p-2 space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <span className="text-[11px] font-extrabold text-blue-950">
+                            目標面積に合わせて調整 (区域A)
+                          </span>
+                          <div className="flex items-center gap-1">
+                            {[
+                              {label: '1/3', frac: 1 / 3},
+                              {label: '1/2', frac: 0.5},
+                              {label: '2/3', frac: 2 / 3},
+                            ].map((q) => (
+                              <button
+                                key={q.label}
+                                type="button"
+                                onClick={() => {
+                                  setSplitTargetAreaInput(fmtArea(areaResult.areaM2 * q.frac));
+                                  setSplitEdgeAdjustMsg(null);
+                                }}
+                                className="px-2 py-0.5 rounded bg-white border border-blue-300 text-blue-700 font-bold text-[10px] hover:bg-blue-50"
+                              >
+                                {q.label}
+                              </button>
+                            ))}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSplitEdgeSide((s) => (s === 'side1' ? 'side2' : 'side1'))
+                              }
+                              className="px-2 py-0.5 rounded bg-[#FEF9C3] border border-[#CA8A04] text-slate-900 font-extrabold text-[10px]"
+                            >
+                              A⇄B切替
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            step="0.01"
+                            value={splitTargetAreaInput}
+                            onChange={(e) => {
+                              setSplitTargetAreaInput(e.target.value);
+                              setSplitEdgeAdjustMsg(null);
+                            }}
+                            className="flex-1 h-8 px-2 rounded-lg border border-slate-300 bg-slate-50 font-mono font-bold text-xs text-right"
+                          />
+                          <span className="text-[11px] font-bold text-slate-600">m²</span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleAdjustEdgeEndpoint('edge1')}
+                            className="min-h-[32px] px-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-[11px]"
+                          >
+                            端点1を辺上で調整
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleAdjustEdgeEndpoint('edge2')}
+                            className="min-h-[32px] px-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px]"
+                          >
+                            端点2を辺上で調整
+                          </button>
+                        </div>
+                        {splitEdgeAdjustMsg && (
+                          <div className="rounded-md bg-amber-50 border border-amber-300 px-2 py-1 text-[10.5px] font-bold text-amber-900">
+                            {splitEdgeAdjustMsg}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   )}
 

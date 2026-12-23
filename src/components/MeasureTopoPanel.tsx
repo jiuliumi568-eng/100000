@@ -2881,6 +2881,183 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
                 </div>
               </div>
 
+              {/* Dynamic visual diagram for 2-point offset */}
+              {(() => {
+                const distVal = parseFloat(twoPtDistStr) || 0;
+                const sideVal = parseFloat(twoPtSideStr) || 0;
+                const isFromP2 = twoPtOriginMode === 'from_p2';
+                const p1x = 58;
+                const p1y = 76;
+                const p2x = 166;
+                const p2y = 76;
+                const baseOriginX = isFromP2 ? p2x : p1x;
+                // Schematic shift along P1->P2 axis (clamped so it always stays inside viewBox)
+                const extPxRaw =
+                  distVal === 0 ? 0 : Math.sign(distVal) * Math.min(72, Math.max(26, Math.abs(distVal) * 24));
+                const extX = Math.max(28, Math.min(278, baseOriginX + extPxRaw));
+                const extY = p1y;
+                // Japanese surveying: +right is below the P1->P2 vector pointing right (+X screen), -left is above
+                const sidePxRaw =
+                  sideVal === 0 ? 0 : Math.sign(sideVal) * Math.min(40, Math.max(20, Math.abs(sideVal) * 20));
+                const calcX = extX;
+                const calcY = Math.max(22, Math.min(118, extY + sidePxRaw));
+                const distLabel = `${distVal >= 0 ? '+' : ''}${fmtDist(distVal)}m`;
+                const sideLabel =
+                  sideVal === 0
+                    ? '横 0m'
+                    : `${sideVal > 0 ? '右' : '左'} ${fmtDist(Math.abs(sideVal))}m`;
+                const baseSpanLabel =
+                  twoPtA && twoPtB ? `${fmtDist(twoPtSpanHd)}m` : '基準線';
+                return (
+                  <div className="rounded-xl border border-amber-200 bg-white overflow-hidden shadow-2xs">
+                    <div className="px-2 py-0.5 bg-amber-50/70 border-b border-amber-100 flex items-center justify-between text-[10px] font-bold text-amber-900">
+                      <span>2点オフセット図解 ({isFromP2 ? 'P2から延長' : 'P1から距離'})</span>
+                      <span className="text-slate-500 font-normal">進行方向 P1→P2 基準 (上=左 / 下=右)</span>
+                    </div>
+                    <svg viewBox="0 0 320 132" className="w-full h-[116px] block">
+                      <defs>
+                        <marker id="twoPtArrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+                          <path d="M0,0 L7,3.5 L0,7 Z" fill="#0284C7" />
+                        </marker>
+                        <marker id="twoPtExtArrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
+                          <path d="M0,0 L6,3 L0,6 Z" fill="#D97706" />
+                        </marker>
+                        <marker id="twoPtSideArrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
+                          <path d="M0,0 L6,3 L0,6 Z" fill="#DC2626" />
+                        </marker>
+                      </defs>
+                      {/* Subtle grid */}
+                      <line x1="0" y1="76" x2="320" y2="76" stroke="#E2E8F0" strokeWidth="1" strokeDasharray="3 3" />
+                      {/* Direction hints */}
+                      <text x="14" y="18" fontSize="9.5" fontWeight="700" fill="#64748B">左 (−)</text>
+                      <text x="14" y="122" fontSize="9.5" fontWeight="700" fill="#64748B">右 (+)</text>
+                      <text x="306" y="70" textAnchor="end" fontSize="9" fontWeight="700" fill="#94A3B8">延長+</text>
+                      {/* Baseline P1 -> P2 */}
+                      <line
+                        x1={p1x}
+                        y1={p1y}
+                        x2={p2x - 8}
+                        y2={p2y}
+                        stroke="#0284C7"
+                        strokeWidth="3"
+                        markerEnd="url(#twoPtArrow)"
+                      />
+                      <text
+                        x={(p1x + p2x) / 2}
+                        y={p1y - 8}
+                        textAnchor="middle"
+                        fontSize="10"
+                        fontWeight="800"
+                        fill="#0369A1"
+                      >
+                        {baseSpanLabel}
+                      </text>
+                      {/* Extension segment along P1->P2 */}
+                      {Math.abs(extX - baseOriginX) > 2 && (
+                        <>
+                          <line
+                            x1={baseOriginX}
+                            y1={p1y}
+                            x2={extX}
+                            y2={extY}
+                            stroke="#D97706"
+                            strokeWidth="2.4"
+                            strokeDasharray="5 3"
+                            markerEnd="url(#twoPtExtArrow)"
+                          />
+                          <rect
+                            x={(baseOriginX + extX) / 2 - 26}
+                            y={sideVal >= 0 ? p1y - 23 : p1y + 7}
+                            width="52"
+                            height="15"
+                            rx="3.5"
+                            fill="#FEF3C7"
+                            stroke="#F59E0B"
+                            strokeWidth="0.9"
+                          />
+                          <text
+                            x={(baseOriginX + extX) / 2}
+                            y={sideVal >= 0 ? p1y - 12 : p1y + 18}
+                            textAnchor="middle"
+                            fontSize="9.5"
+                            fontWeight="800"
+                            fontFamily='"JetBrains Mono", monospace'
+                            fill="#92400E"
+                          >
+                            {distLabel}
+                          </text>
+                        </>
+                      )}
+                      {/* Right-angle marker + side offset */}
+                      {Math.abs(calcY - extY) > 2 && (
+                        <>
+                          <path
+                            d={`M${extX - 7},${extY} L${extX - 7},${extY + (calcY > extY ? 7 : -7)} L${extX},${extY + (calcY > extY ? 7 : -7)}`}
+                            fill="none"
+                            stroke="#DC2626"
+                            strokeWidth="1.2"
+                          />
+                          <line
+                            x1={extX}
+                            y1={extY}
+                            x2={calcX}
+                            y2={calcY}
+                            stroke="#DC2626"
+                            strokeWidth="2.4"
+                            strokeDasharray="4 3"
+                            markerEnd="url(#twoPtSideArrow)"
+                          />
+                          <rect
+                            x={calcX + 7}
+                            y={(extY + calcY) / 2 - 8}
+                            width="54"
+                            height="16"
+                            rx="3.5"
+                            fill="#FEE2E2"
+                            stroke="#EF4444"
+                            strokeWidth="0.9"
+                          />
+                          <text
+                            x={calcX + 34}
+                            y={(extY + calcY) / 2 + 3.5}
+                            textAnchor="middle"
+                            fontSize="9.2"
+                            fontWeight="800"
+                            fontFamily='"JetBrains Mono", monospace'
+                            fill="#991B1B"
+                          >
+                            {sideLabel}
+                          </text>
+                        </>
+                      )}
+                      {/* P1 node */}
+                      <circle cx={p1x} cy={p1y} r={isFromP2 ? 6.5 : 8} fill={twoPtA ? '#0284C7' : '#94A3B8'} stroke="#FFFFFF" strokeWidth="2" />
+                      <text x={p1x} y={p1y + 20} textAnchor="middle" fontSize="11" fontWeight="900" fill="#0F172A">
+                        P1{!isFromP2 ? '(起点)' : ''}
+                      </text>
+                      {/* P2 node */}
+                      <circle cx={p2x} cy={p2y} r={isFromP2 ? 8 : 6.5} fill={twoPtB ? '#16A34A' : '#94A3B8'} stroke="#FFFFFF" strokeWidth="2" />
+                      <text x={p2x} y={p2y + 20} textAnchor="middle" fontSize="11" fontWeight="900" fill="#0F172A">
+                        P2{isFromP2 ? '(起点)' : ''}
+                      </text>
+                      {/* Calculated Target node */}
+                      <circle cx={calcX} cy={calcY} r="7.5" fill="#DC2626" stroke="#FFFFFF" strokeWidth="2" />
+                      <circle cx={calcX} cy={calcY} r="2.5" fill="#FFFFFF" />
+                      <text
+                        x={calcX}
+                        y={calcY < extY ? calcY - 11 : calcY + 18}
+                        textAnchor="middle"
+                        fontSize="10.5"
+                        fontWeight="900"
+                        fill="#991B1B"
+                      >
+                        記録点
+                      </text>
+                    </svg>
+                  </div>
+                );
+              })()}
+
               <div className="rounded-lg bg-white border border-amber-300 px-2.5 py-1.5 flex items-center justify-between gap-2">
                 <div className="min-w-0 font-mono text-[10.5px] text-slate-700 space-y-0.5">
                   <div>

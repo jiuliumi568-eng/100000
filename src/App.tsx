@@ -956,6 +956,7 @@ export default function App() {
     prismLocked: boolean;
     tiltError: boolean;
     lastTiltWarnAt: number;
+    lastBatteryWarnStage: number;
   }>({
     telInitialized: false,
     s5Verified: false,
@@ -963,6 +964,7 @@ export default function App() {
     prismLocked: false,
     tiltError: false,
     lastTiltWarnAt: 0,
+    lastBatteryWarnStage: 0,
   });
   const searchCancelledRef = useRef(false);
   const connectionStateRef = useRef(connectionState);
@@ -1679,6 +1681,51 @@ export default function App() {
             ? 'チルトが範囲外です。整準を確認してください'
             : `チルトが設定範囲プラスマイナス${tolSec}秒を超えています`
         );
+      }
+
+      if (t.s5Verified && Number.isFinite(t.batteryPct) && t.batteryPct > 0 && t.batteryPct <= 100) {
+        const pct = Math.round(t.batteryPct);
+        if (pct <= 5 && prev.lastBatteryWarnStage < 3) {
+          prev.lastBatteryWarnStage = 3;
+          triggerConnectionFeedback(
+            curSound,
+            'error',
+            `バッテリー切れ間近です。残り${pct}パーセント。直ちに交換してください`
+          );
+          showConnectionBanner(
+            'error',
+            `バッテリー切れ間近 (${pct}%)`,
+            '直ちに電源を切って予備電池と交換してください'
+          );
+        } else if (pct <= 15 && prev.lastBatteryWarnStage < 2) {
+          prev.lastBatteryWarnStage = 2;
+          triggerConnectionFeedback(
+            curSound,
+            'error',
+            `バッテリー残りわずかです。残り${pct}パーセント`
+          );
+          showConnectionBanner(
+            'error',
+            `バッテリー残りわずか (${pct}%)`,
+            '観測データの保存と電池交換を行ってください'
+          );
+        } else if (pct <= 30 && prev.lastBatteryWarnStage < 1) {
+          prev.lastBatteryWarnStage = 1;
+          triggerConnectionFeedback(
+            curSound,
+            'info',
+            `バッテリー残量が低下しています。残り${pct}パーセント`
+          );
+          showConnectionBanner(
+            'info',
+            `バッテリー残量低下 (${pct}%)`,
+            'まもなく予備電池の準備をおすすめします'
+          );
+        } else if (pct >= 35 && prev.lastBatteryWarnStage !== 0) {
+          prev.lastBatteryWarnStage = 0;
+        }
+      } else if (!t.s5Verified) {
+        prev.lastBatteryWarnStage = 0;
       }
 
       prev.s5Verified = !!t.s5Verified;
@@ -5630,6 +5677,7 @@ export default function App() {
             activeJobId={job.id}
             onSelectJob={(id) => {
               setActiveJobId(id);
+              setMapFocusSeq((s) => s + 1);
               setActiveTab('home');
             }}
             onCreateJob={(name, zone, sf) => {
@@ -5640,6 +5688,7 @@ export default function App() {
               }
               setJobs((prev) => [created, ...prev]);
               setActiveJobId(newId);
+              setMapFocusSeq((s) => s + 1);
               setStakeoutTargetId(null);
               setNextPointName(settings.defaultObsPointName?.trim() || 'P101');
               setActiveTab('home');
@@ -5650,6 +5699,7 @@ export default function App() {
                 const filtered = prev.filter((j) => j.id !== id);
                 if (activeJobId === id && filtered[0]) {
                   setActiveJobId(filtered[0].id);
+                  setMapFocusSeq((s) => s + 1);
                 }
                 return filtered;
               });
@@ -5666,6 +5716,7 @@ export default function App() {
               const sample = createHeightAlignSampleJob(newId);
               setJobs((prev) => [sample, ...prev]);
               setActiveJobId(newId);
+              setMapFocusSeq((s) => s + 1);
               setStakeoutTargetId(null);
             }}
           />
@@ -6258,6 +6309,26 @@ export default function App() {
                   ],
                 }))
               }
+              savedAreas={job.areas ?? []}
+              onSaveArea={(area) =>
+                updateActiveJob((prev) => ({
+                  ...prev,
+                  areas: [
+                    ...(prev.areas ?? []),
+                    {
+                      ...area,
+                      id: `area_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                      createdAt: new Date().toISOString(),
+                    },
+                  ],
+                }))
+              }
+              onDeleteArea={(areaId) =>
+                updateActiveJob((prev) => ({
+                  ...prev,
+                  areas: (prev.areas ?? []).filter((a) => a.id !== areaId),
+                }))
+              }
             />
           </div>
         )}
@@ -6823,7 +6894,9 @@ export default function App() {
               simPrism={simPrism}
               stakeoutTargetId={null}
               isSimulator={isDemo}
+              jobId={job.id}
               zone={job.zone}
+              savedAreas={job.areas ?? []}
               backgroundMap={settings.backgroundMap}
               onChangeBackgroundMap={(bg) =>
                 setSettings((prev) => ({...prev, backgroundMap: bg}))

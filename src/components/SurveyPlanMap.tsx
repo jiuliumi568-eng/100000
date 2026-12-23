@@ -58,13 +58,14 @@ import {
   MapOverlayConfig,
   RawObservation,
   S5Telemetry,
+  SavedAreaRecord,
   StationSetup,
   SurveyLine,
   SurveyPoint,
 } from '../types/survey';
 import {isCadDrawingLine} from '../utils/cadExchange';
 import {calcAzimuthAndDist, formatDMS, normalizeRad} from '../utils/surveyMath';
-import {applyRule, fmtCoord, fmtDist, fmtHeight, getActiveCalc} from '../utils/rounding';
+import {applyRule, fmtArea, fmtCoord, fmtDist, fmtHeight, getActiveCalc} from '../utils/rounding';
 import {hasPointElevation} from '../utils/pointVisibility';
 import {
   latLonToPlaneRect,
@@ -215,46 +216,81 @@ function savePersistedMapOrient(orientMode: MapOrientMode, mapRotationDeg: numbe
 }
 
 const MAP_VIEWPORT_STORAGE_KEY = 's5_plan_map_viewport_v1';
-let persistedMapViewportCache: {
+const MAP_JOB_VIEWPORTS_STORAGE_KEY = 's5_plan_map_job_viewports_v1';
+const EDGE_LENGTHS_STORAGE_KEY = 's5_plan_map_show_edge_lengths_v1';
+type SavedViewportEntry = {
   zone: number;
   cx: number;
   cy: number;
   ppm: number;
-} | null = null;
+  updatedAt?: number;
+};
+let persistedMapViewportCache: SavedViewportEntry | null = null;
+let persistedJobViewportsCache: Record<string, SavedViewportEntry> | null = null;
 let lastHandledFocusSeq = 0;
 let lastHandledFocusRequestSeq = 0;
 
+const MIN_MAP_PPM = 0.0005;
+const MAX_MAP_PPM = 1000;
+
+function isValidViewportEntry(entry: unknown): entry is SavedViewportEntry {
+  if (!entry || typeof entry !== 'object') return false;
+  const parsed = entry as {zone?: unknown; cx?: unknown; cy?: unknown; ppm?: unknown};
+  return (
+    typeof parsed.zone === 'number' &&
+    typeof parsed.cx === 'number' &&
+    typeof parsed.cy === 'number' &&
+    typeof parsed.ppm === 'number' &&
+    Number.isFinite(parsed.cx) &&
+    Number.isFinite(parsed.cy) &&
+    Number.isFinite(parsed.ppm) &&
+    parsed.ppm >= MIN_MAP_PPM &&
+    parsed.ppm <= MAX_MAP_PPM
+  );
+}
+
+function getJobViewportsMap(): Record<string, SavedViewportEntry> {
+  if (persistedJobViewportsCache) return persistedJobViewportsCache;
+  const map: Record<string, SavedViewportEntry> = {};
+  try {
+    const saved = window.localStorage.getItem(MAP_JOB_VIEWPORTS_STORAGE_KEY);
+    if (saved) {
+      const parsed = JSON.parse(saved) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object') {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (isValidViewportEntry(v)) {
+            map[k] = v;
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  persistedJobViewportsCache = map;
+  return map;
+}
+
 function loadPersistedMapViewport(
-  zone: number
+  zone: number,
+  jobId?: string
 ): {center: {cx: number; cy: number}; ppm: number} | null {
+  if (jobId) {
+    const entry = getJobViewportsMap()[jobId];
+    if (!entry || entry.zone !== zone) return null;
+    return {
+      center: {cx: entry.cx, cy: entry.cy},
+      ppm: entry.ppm,
+    };
+  }
   let raw = persistedMapViewportCache;
   if (!raw) {
     try {
       const saved = window.localStorage.getItem(MAP_VIEWPORT_STORAGE_KEY);
       if (saved) {
-        const parsed = JSON.parse(saved) as {
-          zone?: unknown;
-          cx?: unknown;
-          cy?: unknown;
-          ppm?: unknown;
-        };
-        if (
-          typeof parsed.zone === 'number' &&
-          typeof parsed.cx === 'number' &&
-          typeof parsed.cy === 'number' &&
-          typeof parsed.ppm === 'number' &&
-          Number.isFinite(parsed.cx) &&
-          Number.isFinite(parsed.cy) &&
-          Number.isFinite(parsed.ppm) &&
-          parsed.ppm >= 0.001 &&
-          parsed.ppm <= 120
-        ) {
-          raw = {
-            zone: parsed.zone,
-            cx: parsed.cx,
-            cy: parsed.cy,
-            ppm: parsed.ppm,
-          };
+        const parsed = JSON.parse(saved) as unknown;
+        if (isValidViewportEntry(parsed)) {
+          raw = parsed;
           persistedMapViewportCache = raw;
         }
       }
@@ -269,13 +305,36 @@ function loadPersistedMapViewport(
   };
 }
 
-const MIN_MAP_PPM = 0.0005;
-const MAX_MAP_PPM = 1000;
-
-function savePersistedMapViewport(zone: number, cx: number, cy: number, ppm: number): void {
+function savePersistedMapViewport(
+  zone: number,
+  cx: number,
+  cy: number,
+  ppm: number,
+  jobId?: string
+): void {
   if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(ppm)) return;
   const safePpm = Math.max(MIN_MAP_PPM, Math.min(MAX_MAP_PPM, ppm));
-  persistedMapViewportCache = {zone, cx, cy, ppm: safePpm};
+  const entry: SavedViewportEntry = {zone, cx, cy, ppm: safePpm, updatedAt: Date.now()};
+  if (jobId) {
+    const map = getJobViewportsMap();
+    map[jobId] = entry;
+    const keys = Object.keys(map);
+    if (keys.length > 25) {
+      keys
+        .sort((a, b) => (map[a].updatedAt ?? 0) - (map[b].updatedAt ?? 0))
+        .slice(0, keys.length - 25)
+        .forEach((oldKey) => {
+          delete map[oldKey];
+        });
+    }
+    try {
+      window.localStorage.setItem(MAP_JOB_VIEWPORTS_STORAGE_KEY, JSON.stringify(map));
+    } catch {
+      // ignore storage errors
+    }
+    return;
+  }
+  persistedMapViewportCache = entry;
   try {
     window.localStorage.setItem(
       MAP_VIEWPORT_STORAGE_KEY,
@@ -305,6 +364,7 @@ interface SurveyPlanMapProps {
   simPrism: {x: number; y: number; z: number};
   stakeoutTargetId: string | null;
   isSimulator: boolean;
+  jobId?: string;
   zone?: number;
   backgroundMap?: BackgroundMapType;
   onChangeBackgroundMap?: (bg: BackgroundMapType) => void;
@@ -390,6 +450,11 @@ interface SurveyPlanMapProps {
   onInteractionModeChange?: (mode: string) => void;
   showPointLabels?: boolean;
   onTogglePointLabels?: () => void;
+  savedAreas?: SavedAreaRecord[];
+  showEdgeLengths?: boolean;
+  onToggleEdgeLengths?: () => void;
+  showSavedAreas?: boolean;
+  onToggleSavedAreas?: () => void;
   structures?: CadStructure[];
   onPlaceStructure?: (params: {
     kind: CadStructureKind;
@@ -470,6 +535,7 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
   simPrism,
   stakeoutTargetId,
   isSimulator,
+  jobId,
   zone = 2,
   backgroundMap = 'gsi_pale',
   onChangeBackgroundMap,
@@ -531,6 +597,11 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
   onInteractionModeChange,
   showPointLabels: showPointLabelsProp = true,
   onTogglePointLabels,
+  savedAreas = [],
+  showEdgeLengths: showEdgeLengthsProp,
+  onToggleEdgeLengths,
+  showSavedAreas: showSavedAreasProp,
+  onToggleSavedAreas,
   structures = [],
   onPlaceStructure,
   onOpenStructure,
@@ -717,7 +788,7 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
     hasPersisted: boolean;
   } | null>(null);
   if (!initialViewportRef.current) {
-    const saved = loadPersistedMapViewport(zone);
+    const saved = loadPersistedMapViewport(zone, jobId);
     if (saved) {
       initialViewportRef.current = {center: saved.center, ppm: saved.ppm, hasPersisted: true};
     } else {
@@ -747,14 +818,35 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
   ppmRef.current = pixelsPerMeter;
   const zoneRef = useRef(zone);
   zoneRef.current = zone;
+  const jobIdRef = useRef(jobId);
+  jobIdRef.current = jobId;
+  const prevJobZoneRef = useRef<{jobId?: string; zone: number}>({jobId, zone});
   const skipFirstViewportSaveRef = useRef(!initialViewportRef.current.hasPersisted);
+  useEffect(() => {
+    const prev = prevJobZoneRef.current;
+    if (prev.jobId === jobId && prev.zone === zone) return;
+    prevJobZoneRef.current = {jobId, zone};
+    const saved = loadPersistedMapViewport(zone, jobId);
+    if (saved) {
+      setCenter(saved.center);
+      setPixelsPerMeter(saved.ppm);
+      hasPersistedViewportRef.current = true;
+    } else {
+      const fit = computeInitialFit();
+      setCenter(fit.center);
+      setPixelsPerMeter(fit.ppm);
+      hasPersistedViewportRef.current = false;
+      skipFirstViewportSaveRef.current = true;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jobId, zone]);
   useEffect(() => {
     if (skipFirstViewportSaveRef.current) {
       skipFirstViewportSaveRef.current = false;
       return;
     }
-    savePersistedMapViewport(zone, center.cx, center.cy, pixelsPerMeter);
-  }, [zone, center.cx, center.cy, pixelsPerMeter]);
+    savePersistedMapViewport(zone, center.cx, center.cy, pixelsPerMeter, jobId);
+  }, [jobId, zone, center.cx, center.cy, pixelsPerMeter]);
   useEffect(() => {
     return () => {
       if (hasPersistedViewportRef.current) {
@@ -762,7 +854,8 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
           zoneRef.current,
           centerRef.current.cx,
           centerRef.current.cy,
-          ppmRef.current
+          ppmRef.current,
+          jobIdRef.current
         );
       }
     };
@@ -863,6 +956,41 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
       setInternalShowPointLabels((v) => !v);
     }
   };
+  const [internalShowEdgeLengths, setInternalShowEdgeLengths] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(EDGE_LENGTHS_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const showEdgeLengths =
+    showEdgeLengthsProp !== undefined ? showEdgeLengthsProp : internalShowEdgeLengths;
+  const handleToggleEdgeLengths = () => {
+    if (onToggleEdgeLengths) {
+      onToggleEdgeLengths();
+    } else {
+      setInternalShowEdgeLengths((prev) => {
+        const next = !prev;
+        try {
+          window.localStorage.setItem(EDGE_LENGTHS_STORAGE_KEY, next ? '1' : '0');
+        } catch {
+          // ignore storage errors
+        }
+        return next;
+      });
+    }
+  };
+  const [internalShowSavedAreas, setInternalShowSavedAreas] = useState(true);
+  const showSavedAreas =
+    showSavedAreasProp !== undefined ? showSavedAreasProp : internalShowSavedAreas;
+  const handleToggleSavedAreas = () => {
+    if (onToggleSavedAreas) {
+      onToggleSavedAreas();
+    } else {
+      setInternalShowSavedAreas((v) => !v);
+    }
+  };
+  const [showSavedAreasPanel, setShowSavedAreasPanel] = useState(false);
   const [showLayerPanel, setShowLayerPanel] = useState(false);
   const [avoidLabelOverlap, setAvoidLabelOverlap] = useState(true);
   const [compactLabelSize, setCompactLabelSize] = useState(false);
@@ -3655,6 +3783,304 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
     isPickModeActive,
   ]);
 
+  const resolvedSavedAreas = useMemo(() => {
+    if (!savedAreas || savedAreas.length === 0) return [];
+    const out: Array<{
+      area: SavedAreaRecord;
+      worldVerts: Array<{x: number; y: number}>;
+      minX: number;
+      maxX: number;
+      minY: number;
+      maxY: number;
+      centroidX: number;
+      centroidY: number;
+      fill: string;
+      stroke: string;
+    }> = [];
+    const palette = [
+      {fill: 'rgba(16, 185, 129, 0.16)', stroke: '#059669'},
+      {fill: 'rgba(14, 165, 233, 0.16)', stroke: '#0284C7'},
+      {fill: 'rgba(245, 158, 11, 0.18)', stroke: '#D97706'},
+      {fill: 'rgba(168, 85, 247, 0.15)', stroke: '#7C3AED'},
+    ];
+    for (let i = 0; i < savedAreas.length; i++) {
+      const area = savedAreas[i];
+      let verts: Array<{x: number; y: number}> = [];
+      if (area.pointIds && area.pointIds.length >= 3) {
+        const mapped = area.pointIds
+          .map((pid) => pointMap.get(pid))
+          .filter((p): p is SurveyPoint => Boolean(p))
+          .map((p) => ({x: p.x, y: p.y}));
+        if (mapped.length >= 3) {
+          verts = mapped;
+        }
+      }
+      if (verts.length < 3 && area.coords && area.coords.length >= 3) {
+        verts = area.coords;
+      }
+      if (verts.length < 3) continue;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      let sumX = 0;
+      let sumY = 0;
+      for (const v of verts) {
+        if (v.x < minX) minX = v.x;
+        if (v.x > maxX) maxX = v.x;
+        if (v.y < minY) minY = v.y;
+        if (v.y > maxY) maxY = v.y;
+        sumX += v.x;
+        sumY += v.y;
+      }
+      const pal = palette[i % palette.length];
+      out.push({
+        area,
+        worldVerts: verts,
+        minX,
+        maxX,
+        minY,
+        maxY,
+        centroidX: sumX / verts.length,
+        centroidY: sumY / verts.length,
+        fill: area.color ? `${area.color}28` : pal.fill,
+        stroke: area.color || pal.stroke,
+      });
+    }
+    return out;
+  }, [savedAreas, pointMap]);
+
+  const memoSavedAreasFillLayer = useMemo(() => {
+    if (!showSavedAreas || resolvedSavedAreas.length === 0) return null;
+    const rotRad = (mapRotationDeg * Math.PI) / 180;
+    const cosR = Math.cos(rotRad);
+    const sinR = Math.sin(rotRad);
+    const toScr = (xNorth: number, yEast: number) => {
+      const u = (yEast - center.cx) * pixelsPerMeter;
+      const v = -(xNorth - center.cy) * pixelsPerMeter;
+      if (mapRotationDeg === 0) {
+        return {sx: viewWidth / 2 + u, sy: viewHeight / 2 + v};
+      }
+      return {
+        sx: viewWidth / 2 + u * cosR - v * sinR,
+        sy: viewHeight / 2 + u * sinR + v * cosR,
+      };
+    };
+    return (
+      <g pointerEvents="none">
+        {resolvedSavedAreas.map(({area, worldVerts, minX, maxX, minY, maxY, fill, stroke}) => {
+          if (
+            maxX < worldViewBounds.minX ||
+            minX > worldViewBounds.maxX ||
+            maxY < worldViewBounds.minY ||
+            minY > worldViewBounds.maxY
+          ) {
+            return null;
+          }
+          const ptsStr = worldVerts
+            .map((v) => {
+              const s = toScr(v.x, v.y);
+              return `${s.sx.toFixed(1)},${s.sy.toFixed(1)}`;
+            })
+            .join(' ');
+          return (
+            <polygon
+              key={`area_fill_${area.id}`}
+              points={ptsStr}
+              fill={fill}
+              stroke={stroke}
+              strokeWidth={1.8}
+              strokeDasharray="6 4"
+              strokeLinejoin="round"
+            />
+          );
+        })}
+      </g>
+    );
+  }, [
+    showSavedAreas,
+    resolvedSavedAreas,
+    worldViewBounds,
+    viewWidth,
+    viewHeight,
+    center.cx,
+    center.cy,
+    pixelsPerMeter,
+    mapRotationDeg,
+  ]);
+
+  const memoSavedAreasLabelLayer = useMemo(() => {
+    if (!showSavedAreas || resolvedSavedAreas.length === 0) return null;
+    const rotRad = (mapRotationDeg * Math.PI) / 180;
+    const cosR = Math.cos(rotRad);
+    const sinR = Math.sin(rotRad);
+    const toScr = (xNorth: number, yEast: number) => {
+      const u = (yEast - center.cx) * pixelsPerMeter;
+      const v = -(xNorth - center.cy) * pixelsPerMeter;
+      if (mapRotationDeg === 0) {
+        return {sx: viewWidth / 2 + u, sy: viewHeight / 2 + v};
+      }
+      return {
+        sx: viewWidth / 2 + u * cosR - v * sinR,
+        sy: viewHeight / 2 + u * sinR + v * cosR,
+      };
+    };
+    return (
+      <g pointerEvents="none">
+        {resolvedSavedAreas.map(({area, centroidX, centroidY, stroke}) => {
+          const c = toScr(centroidX, centroidY);
+          if (c.sx < -80 || c.sx > viewWidth + 80 || c.sy < -60 || c.sy > viewHeight + 60) {
+            return null;
+          }
+          const line1 = area.name || '求積区域';
+          const line2 = `${fmtArea(area.areaM2)}m² (${area.tsubo.toFixed(1)}坪)`;
+          const boxW = Math.max(92, Math.max(line1.length * 10, line2.length * 6.8) + 16);
+          return (
+            <g key={`area_lbl_${area.id}`} transform={`translate(${c.sx.toFixed(1)}, ${c.sy.toFixed(1)})`}>
+              <rect
+                x={-boxW / 2}
+                y={-18}
+                width={boxW}
+                height={34}
+                rx={6}
+                fill="rgba(255,255,255,0.92)"
+                stroke={stroke}
+                strokeWidth={1.3}
+              />
+              <text
+                x={0}
+                y={-4}
+                textAnchor="middle"
+                fontSize={10}
+                fontWeight={800}
+                fill={stroke}
+              >
+                {line1}
+              </text>
+              <text
+                x={0}
+                y={10}
+                textAnchor="middle"
+                fontSize={10}
+                fontWeight={800}
+                fill="#0F172A"
+              >
+                {line2}
+              </text>
+            </g>
+          );
+        })}
+      </g>
+    );
+  }, [
+    showSavedAreas,
+    resolvedSavedAreas,
+    viewWidth,
+    viewHeight,
+    center.cx,
+    center.cy,
+    pixelsPerMeter,
+    mapRotationDeg,
+  ]);
+
+  const memoEdgeLengthsLayer = useMemo(() => {
+    if (!showEdgeLengths || resolvedLines.length === 0) return null;
+    const rotRad = (mapRotationDeg * Math.PI) / 180;
+    const cosR = Math.cos(rotRad);
+    const sinR = Math.sin(rotRad);
+    const toScr = (xNorth: number, yEast: number) => {
+      const u = (yEast - center.cx) * pixelsPerMeter;
+      const v = -(xNorth - center.cy) * pixelsPerMeter;
+      if (mapRotationDeg === 0) {
+        return {sx: viewWidth / 2 + u, sy: viewHeight / 2 + v};
+      }
+      return {
+        sx: viewWidth / 2 + u * cosR - v * sinR,
+        sy: viewHeight / 2 + u * sinR + v * cosR,
+      };
+    };
+    const labels: React.ReactNode[] = [];
+    const MAX_LABELS = 300;
+    outer: for (let li = 0; li < resolvedLines.length; li++) {
+      const {line, worldVerts, minX, maxX, minY, maxY} = resolvedLines[li];
+      if (
+        maxX < worldViewBounds.minX ||
+        minX > worldViewBounds.maxX ||
+        maxY < worldViewBounds.minY ||
+        minY > worldViewBounds.maxY
+      ) {
+        continue;
+      }
+      for (let i = 0; i < worldVerts.length - 1; i++) {
+        const p1 = worldVerts[i];
+        const p2 = worldVerts[i + 1];
+        const lenM = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+        if (!Number.isFinite(lenM) || lenM < 0.005) continue;
+        const s1 = toScr(p1.x, p1.y);
+        const s2 = toScr(p2.x, p2.y);
+        const dx = s2.sx - s1.sx;
+        const dy = s2.sy - s1.sy;
+        const pxLen = Math.hypot(dx, dy);
+        if (pxLen < 28) continue;
+        const mx = (s1.sx + s2.sx) / 2;
+        const my = (s1.sy + s2.sy) / 2;
+        if (mx < -40 || mx > viewWidth + 40 || my < -24 || my > viewHeight + 24) continue;
+        let angleRad = Math.atan2(dy, dx);
+        if (angleRad > Math.PI / 2) angleRad -= Math.PI;
+        else if (angleRad <= -Math.PI / 2) angleRad += Math.PI;
+        const angleDeg = (angleRad * 180) / Math.PI;
+        labels.push(
+          <text
+            key={`edge_${line.id}_${i}`}
+            x={0}
+            y={-3}
+            textAnchor="middle"
+            fontSize={compactLabelSize ? 9.5 : 10.5}
+            fontWeight={800}
+            fill="#0F172A"
+            stroke="#FFFFFF"
+            strokeWidth={3.2}
+            strokeLinejoin="round"
+            paintOrder="stroke"
+            transform={`translate(${mx.toFixed(1)}, ${my.toFixed(1)}) rotate(${angleDeg.toFixed(1)})`}
+            className="font-mono tabular-nums"
+          >
+            {`${fmtDist(lenM)}m`}
+          </text>
+        );
+        if (labels.length >= MAX_LABELS) break outer;
+      }
+    }
+    if (labels.length === 0) return null;
+    return <g pointerEvents="none">{labels}</g>;
+  }, [
+    showEdgeLengths,
+    resolvedLines,
+    worldViewBounds,
+    viewWidth,
+    viewHeight,
+    center.cx,
+    center.cy,
+    pixelsPerMeter,
+    mapRotationDeg,
+    compactLabelSize,
+  ]);
+
+  const focusSavedArea = (area: SavedAreaRecord) => {
+    const resolved = resolvedSavedAreas.find((item) => item.area.id === area.id);
+    if (!resolved) return;
+    const spanX = Math.max(8, resolved.maxX - resolved.minX);
+    const spanY = Math.max(8, resolved.maxY - resolved.minY);
+    const ppm = Math.min((viewWidth * 0.65) / spanY, (viewHeight * 0.65) / spanX);
+    setCenter({
+      cx: (resolved.minY + resolved.maxY) / 2,
+      cy: (resolved.minX + resolved.maxX) / 2,
+    });
+    setPixelsPerMeter(Math.max(MIN_MAP_PPM, Math.min(80, ppm)));
+    hasPersistedViewportRef.current = true;
+    setShowSavedAreasPanel(false);
+  };
+
   const memoGisVectorsLayer = useMemo(() => {
     if (isGisSuppressedByZoom) return null;
     const rotRad = (mapRotationDeg * Math.PI) / 180;
@@ -4974,6 +5400,61 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
                       )}
                       <span>点名</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleEdgeLengths}
+                      title={showEdgeLengths ? '辺長表示をオフ' : '辺長を表示'}
+                      aria-label="辺長表示切替"
+                      aria-pressed={showEdgeLengths}
+                      className={`h-7 px-1.5 rounded-md border text-[11px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                        showEdgeLengths
+                          ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950'
+                          : 'bg-white border-amber-300 text-slate-600 hover:bg-[#FEF9C3]'
+                      }`}
+                    >
+                      <Ruler className="w-3.5 h-3.5 shrink-0" />
+                      <span>辺長</span>
+                    </button>
+                    {savedAreas.length > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleToggleSavedAreas}
+                          title={showSavedAreas ? '面積表示をオフ' : '面積を表示'}
+                          aria-label="面積表示切替"
+                          aria-pressed={showSavedAreas}
+                          className={`h-7 px-1.5 rounded-md border text-[11px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                            showSavedAreas
+                              ? 'bg-emerald-500 border-emerald-700 text-white'
+                              : 'bg-white border-amber-300 text-slate-600 hover:bg-[#FEF9C3]'
+                          }`}
+                        >
+                          <svg
+                            viewBox="0 0 16 16"
+                            className="w-3.5 h-3.5 shrink-0"
+                            fill="currentColor"
+                            fillOpacity="0.28"
+                            stroke="currentColor"
+                            strokeWidth="1.6"
+                          >
+                            <polygon points="8,2 14,6 12,13 4,13 2,6" />
+                          </svg>
+                          <span>面積</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowSavedAreasPanel((v) => !v)}
+                          title="保存済み面積の一覧"
+                          className={`h-7 px-1.5 rounded-md border text-[11px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                            showSavedAreasPanel
+                              ? 'bg-slate-900 border-slate-950 text-[#FEF08A]'
+                              : 'bg-white border-emerald-300 text-emerald-800 hover:bg-emerald-50'
+                          }`}
+                        >
+                          <span>{savedAreas.length}件</span>
+                        </button>
+                      </>
+                    )}
                   </div>
 
                   {/* Background Map Selector */}
@@ -6538,7 +7019,10 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
           </defs>
           {/* Memoized Map Tiles, PMTiles Raster, Blueprint Underlay, Grid Lines & CAD Polylines */}
           {memoTilesAndGridLayer}
+          {memoSavedAreasFillLayer}
           {memoCadLinesLayer}
+          {memoEdgeLengthsLayer}
+          {memoSavedAreasLabelLayer}
 
           {rectDraftPts.length > 0 && (
             <g pointerEvents="none">
@@ -8038,6 +8522,49 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
             </div>
           );
         })()}
+
+        {/* Saved Areas Quick List Overlay */}
+        {showSavedAreasPanel && savedAreas.length > 0 && (
+          <div className="absolute top-12 right-2 z-30 w-64 max-w-[85vw] max-h-[55vh] rounded-xl bg-white/95 border-2 border-emerald-600 shadow-xl overflow-hidden flex flex-col text-xs">
+            <div className="px-2.5 py-1.5 bg-emerald-50 border-b border-emerald-200 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-extrabold text-emerald-950 text-[11.5px]">
+                  保存済み面積 ({savedAreas.length}件)
+                </div>
+                <div className="text-[10.5px] font-mono font-bold text-emerald-800 tabular-nums">
+                  合計 {fmtArea(savedAreas.reduce((s, a) => s + a.areaM2, 0))} m² (
+                  {savedAreas.reduce((s, a) => s + a.tsubo, 0).toFixed(1)}坪)
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSavedAreasPanel(false)}
+                className="h-6 px-1.5 rounded border border-emerald-300 bg-white text-slate-700"
+                aria-label="面積一覧を閉じる"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="overflow-y-auto divide-y divide-slate-200">
+              {savedAreas.map((area) => (
+                <button
+                  key={area.id}
+                  type="button"
+                  onClick={() => focusSavedArea(area)}
+                  className="w-full text-left px-2.5 py-2 hover:bg-emerald-50 transition-colors"
+                >
+                  <div className="font-extrabold text-slate-900 truncate">{area.name}</div>
+                  <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono text-slate-700 tabular-nums mt-0.5">
+                    <span className="font-bold text-emerald-800">
+                      {fmtArea(area.areaM2)} m² / {area.tsubo.toFixed(1)}坪
+                    </span>
+                    <span className="text-slate-500">周長 {fmtDist(area.perimeter)}m</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Selected CAD Line Inspector & Color Editor Popup */}
         {selectedLineId && !selectedPt && !selectedGisFeat && (() => {

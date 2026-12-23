@@ -1054,5 +1054,232 @@ export function solveHingeAreaSplit(params: {
   return {...finalRes, angleFromNextDeg: radToDeg(finalAlpha)};
 }
 
+export interface EdgePointRef {
+  edgeIdx: number;
+  t: number;
+}
 
+export function evalEdgePoint(poly: PolygonVertex[], ref: EdgePointRef): PolygonCutPoint {
+  const n = poly.length;
+  const edgeIdx = ((Math.floor(ref.edgeIdx) % n) + n) % n;
+  const nextIdx = (edgeIdx + 1) % n;
+  const t = Math.max(0, Math.min(1, ref.t));
+  const a = poly[edgeIdx];
+  const b = poly[nextIdx];
+  let matchedVertexIdx: number | undefined;
+  if (t <= 1e-6) matchedVertexIdx = edgeIdx;
+  else if (t >= 1 - 1e-6) matchedVertexIdx = nextIdx;
+  return {
+    x: a.x + t * (b.x - a.x),
+    y: a.y + t * (b.y - a.y),
+    z: a.z + t * (b.z - a.z),
+    matchedVertexIdx,
+  };
+}
 
+export function projectLocationToPolygonEdge(
+  poly: PolygonVertex[],
+  loc: {x: number; y: number}
+): {
+  edgeIdx: number;
+  t: number;
+  distToEdgeM: number;
+  distFromStartM: number;
+  edgeLenM: number;
+} | null {
+  const n = poly.length;
+  if (n < 2) return null;
+  let best: {
+    edgeIdx: number;
+    t: number;
+    distToEdgeM: number;
+    distFromStartM: number;
+    edgeLenM: number;
+  } | null = null;
+  for (let i = 0; i < n; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq < 1e-12) continue;
+    const edgeLenM = Math.sqrt(lenSq);
+    const t = Math.max(0, Math.min(1, ((loc.x - a.x) * dx + (loc.y - a.y) * dy) / lenSq));
+    const px = a.x + t * dx;
+    const py = a.y + t * dy;
+    const distToEdgeM = Math.hypot(loc.x - px, loc.y - py);
+    if (!best || distToEdgeM < best.distToEdgeM) {
+      best = {
+        edgeIdx: i,
+        t,
+        distToEdgeM,
+        distFromStartM: t * edgeLenM,
+        edgeLenM,
+      };
+    }
+  }
+  return best;
+}
+
+function buildPerimeterSubPolygon(
+  poly: PolygonVertex[],
+  startE: number,
+  startT: number,
+  endE: number,
+  endT: number
+): PolygonVertex[] {
+  const n = poly.length;
+  const raw: PolygonVertex[] = [evalEdgePoint(poly, {edgeIdx: startE, t: startT})];
+  if (!(startE === endE && startT <= endT)) {
+    let cur = (startE + 1) % n;
+    for (let guard = 0; guard < n + 1; guard++) {
+      raw.push(poly[cur]);
+      if (cur === endE) break;
+      cur = (cur + 1) % n;
+    }
+  }
+  raw.push(evalEdgePoint(poly, {edgeIdx: endE, t: endT}));
+
+  const deduped: PolygonVertex[] = [];
+  for (const pt of raw) {
+    const prev = deduped[deduped.length - 1];
+    if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) > 1e-7) {
+      deduped.push(pt);
+    }
+  }
+  if (
+    deduped.length >= 2 &&
+    Math.hypot(
+      deduped[0].x - deduped[deduped.length - 1].x,
+      deduped[0].y - deduped[deduped.length - 1].y
+    ) <= 1e-7
+  ) {
+    deduped.pop();
+  }
+  return deduped;
+}
+
+export function solveEdgePointsAreaSplit(params: {
+  poly: PolygonVertex[];
+  p1: EdgePointRef;
+  p2: EdgePointRef;
+  keepSide?: 'side1' | 'side2';
+}): PolygonSplitResult | null {
+  const {poly, p1, p2, keepSide = 'side1'} = params;
+  const n = poly.length;
+  if (n < 3) return null;
+
+  const e1 = ((Math.floor(p1.edgeIdx) % n) + n) % n;
+  const t1 = Math.max(0, Math.min(1, p1.t));
+  const e2 = ((Math.floor(p2.edgeIdx) % n) + n) % n;
+  const t2 = Math.max(0, Math.min(1, p2.t));
+
+  const cp1 = evalEdgePoint(poly, {edgeIdx: e1, t: t1});
+  const cp2 = evalEdgePoint(poly, {edgeIdx: e2, t: t2});
+  const len = Math.hypot(cp2.x - cp1.x, cp2.y - cp1.y);
+  if (len < 1e-5) return null;
+
+  const totalAreaM2 = Math.abs(calcPolygonAreaRaw(poly));
+  if (totalAreaM2 < 1e-6) return null;
+
+  const sub1 = buildPerimeterSubPolygon(poly, e1, t1, e2, t2);
+  const sub2 = buildPerimeterSubPolygon(poly, e2, t2, e1, t1);
+  const area1 = Math.min(totalAreaM2, Math.abs(calcPolygonAreaRaw(sub1)));
+  const area2 = Math.max(0, totalAreaM2 - area1);
+  const checkArea2 = Math.abs(calcPolygonAreaRaw(sub2));
+  const normArea2 = Number.isFinite(checkArea2) ? Math.min(totalAreaM2, checkArea2) : area2;
+
+  const areaAM2 = keepSide === 'side1' ? area1 : normArea2;
+  const areaBM2 = keepSide === 'side1' ? normArea2 : area1;
+
+  return {
+    areaAM2,
+    areaATsubo: areaAM2 * 0.3025,
+    areaBM2,
+    areaBTsubo: areaBM2 * 0.3025,
+    totalAreaM2,
+    cutSegments: [
+      {
+        p1: cp1,
+        p2: cp2,
+        length: len,
+        azimuthRad: normalizeRad(Math.atan2(cp2.y - cp1.y, cp2.x - cp1.x)),
+      },
+    ],
+  };
+}
+
+export function adjustEdgePointForTargetArea(params: {
+  poly: PolygonVertex[];
+  fixed: EdgePointRef;
+  moveEdgeIdx: number;
+  moveIsP1: boolean;
+  targetAreaM2: number;
+  keepSide: 'side1' | 'side2';
+}):
+  | {ok: true; t: number; result: PolygonSplitResult}
+  | {ok: false; minAreaM2: number; maxAreaM2: number}
+  | null {
+  const {poly, fixed, moveEdgeIdx, moveIsP1, targetAreaM2, keepSide} = params;
+  const n = poly.length;
+  if (n < 3) return null;
+  const totalArea = Math.abs(calcPolygonAreaRaw(poly));
+  if (totalArea < 1e-6) return null;
+
+  const evalAt = (t: number): PolygonSplitResult | null => {
+    const moving: EdgePointRef = {edgeIdx: moveEdgeIdx, t};
+    return solveEdgePointsAreaSplit({
+      poly,
+      p1: moveIsP1 ? moving : fixed,
+      p2: moveIsP1 ? fixed : moving,
+      keepSide,
+    });
+  };
+
+  const samples = 40;
+  let minAreaM2 = Infinity;
+  let maxAreaM2 = -Infinity;
+  let prevT: number | null = null;
+  let prevArea = 0;
+  let bracket: [number, number, boolean] | null = null;
+
+  for (let i = 0; i <= samples; i++) {
+    const t = i / samples;
+    const res = evalAt(t);
+    if (!res) continue;
+    const a = res.areaAM2;
+    if (a < minAreaM2) minAreaM2 = a;
+    if (a > maxAreaM2) maxAreaM2 = a;
+    if (prevT !== null && !bracket) {
+      const e0 = prevArea - targetAreaM2;
+      const e1 = a - targetAreaM2;
+      if (Math.abs(e1) < 1e-5) {
+        return {ok: true, t, result: res};
+      }
+      if ((e0 <= 0 && e1 >= 0) || (e0 >= 0 && e1 <= 0)) {
+        bracket = [prevT, t, a >= prevArea];
+      }
+    }
+    prevT = t;
+    prevArea = a;
+  }
+
+  if (!Number.isFinite(minAreaM2) || !Number.isFinite(maxAreaM2)) return null;
+  if (!bracket) {
+    return {ok: false, minAreaM2, maxAreaM2};
+  }
+
+  let [lo, hi, increasing] = bracket;
+  for (let iter = 0; iter < 55; iter++) {
+    const mid = (lo + hi) / 2;
+    const res = evalAt(mid);
+    if (!res) break;
+    const goRight = increasing ? res.areaAM2 < targetAreaM2 : res.areaAM2 > targetAreaM2;
+    if (goRight) lo = mid;
+    else hi = mid;
+  }
+  const finalT = (lo + hi) / 2;
+  const finalRes = evalAt(finalT);
+  if (!finalRes) return null;
+  return {ok: true, t: finalT, result: finalRes};
+}

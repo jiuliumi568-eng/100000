@@ -160,16 +160,18 @@ export const InspectionPanel: React.FC<InspectionPanelProps> = ({
       );
       return;
     }
+    const isStationReadyNow = Boolean(station.isOriented && station.setupConfirmed !== false);
+    const useStationFrame = inspectMode === 'from_station' || isStationReadyNow;
     const pos = calcPointFromPolar({
-      stationX: station.stationX,
-      stationY: station.stationY,
-      stationZ: station.stationZ,
-      hi: station.hiUnset ? 0 : station.hi,
+      stationX: useStationFrame ? station.stationX : 0,
+      stationY: useStationFrame ? station.stationY : 0,
+      stationZ: useStationFrame ? station.stationZ : 0,
+      hi: useStationFrame && !station.hiUnset ? station.hi : 0,
       ht: htUnset ? 0 : ht,
       haRad: meas.haRad,
       vaRad: meas.vaRad,
       sd: meas.sd,
-      zeroOffsetRad: station.backsightZeroOffsetRad,
+      zeroOffsetRad: useStationFrame ? station.backsightZeroOffsetRad : 0,
       scaleFactor,
       prismConstMm: selectedPrism.constantMm,
       ppm: meas.ppm,
@@ -322,7 +324,7 @@ export const InspectionPanel: React.FC<InspectionPanelProps> = ({
 
       {/* Scrollable Body */}
       <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
-        {!isStationReady && (
+        {!isStationReady && inspectMode === 'from_station' && (
           <div className="rounded-xl bg-amber-100 border-2 border-amber-400 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] sm:text-xs text-amber-950">
             <div className="flex items-center gap-1.5 font-extrabold min-w-0">
               <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
@@ -337,6 +339,13 @@ export const InspectionPanel: React.FC<InspectionPanelProps> = ({
                 器械設置へ
               </button>
             )}
+          </div>
+        )}
+        {!isStationReady && inspectMode === 'two_pt' && (
+          <div className="rounded-xl bg-sky-50 border border-sky-300 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] text-sky-950">
+            <span className="font-bold truncate">
+              器械点未設置でも2点観測できます（任意の場所からP1・P2を観測して辺長比較）
+            </span>
           </div>
         )}
         {obsError && (

@@ -1573,7 +1573,9 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
             </span>
             {viewTab !== 'map' && (
               <span className="hidden sm:inline text-[10px] font-mono font-bold text-[#92400E] shrink-0">
-                {hasValidSd
+                {!isStationReady
+                  ? '器械点未設置'
+                  : hasValidSd
                   ? `残 ${radialMm >= 1000 ? `${(radialMm / 1000).toFixed(2)}m` : `${radialMm}mm`}`
                   : `未測距 · 角差${formatDMS(Math.abs(guidance.dHaRad))}`}
               </span>
@@ -2292,13 +2294,15 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
                                 {pt.boundaryMarker}
                               </span>
                             )}
-                            <span
-                              className={`text-[10.5px] font-mono shrink-0 ${
-                                isHidden ? 'text-slate-400' : 'text-slate-900'
-                              }`}
-                            >
-                              ({distFromSt.toFixed(1)}m)
-                            </span>
+                            {isStationReady && (
+                              <span
+                                className={`text-[10.5px] font-mono shrink-0 ${
+                                  isHidden ? 'text-slate-400' : 'text-slate-900'
+                                }`}
+                              >
+                                ({distFromSt.toFixed(1)}m)
+                              </span>
+                            )}
                             {pt.staked && (
                               <span
                                 className={`px-1 py-0.5 rounded border text-[10px] font-sans shrink-0 ${
@@ -2462,7 +2466,7 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
                               : '測設済'}
                           </span>
                         )}
-                        {!stakedMapConfirmMode && guidance.targetHd >= 0.001 && (
+                        {!stakedMapConfirmMode && isStationReady && guidance.targetHd >= 0.001 && (
                           <span className="text-[10.5px] font-mono font-bold text-[#92400E]">
                             · HD {fmtDist(guidance.targetHd)}m / HA {formatDMS(guidance.targetHaRad)}
                           </span>
@@ -2848,23 +2852,25 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
               <div className="rounded-2xl bg-white border-2 border-[#EAB308] p-3.5 space-y-2.5 font-mono tabular-nums shadow-xs">
                 <div className="flex items-center justify-between border-b border-amber-100 pb-2.5">
                   <span className="font-sans text-xs font-bold text-slate-500">
-                    水平角差 (TSから{guidance.dHaRad >= 0 ? '右' : '左'})
+                    {isStationReady
+                      ? `水平角差 (TSから${guidance.dHaRad >= 0 ? '右' : '左'})`
+                      : '水平角差'}
                   </span>
                   <span className="text-xl font-extrabold text-slate-950">
-                    {formatDMS(Math.abs(guidance.dHaRad))}
+                    {isStationReady ? formatDMS(Math.abs(guidance.dHaRad)) : '---'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between border-b border-amber-100 pb-2.5">
                   <span className="font-sans text-xs font-bold text-slate-500">
-                    距離差 ({hasValidSd ? distDiffDirLabel : '未測距'})
+                    距離差 ({!isStationReady ? '器械点未設置' : hasValidSd ? distDiffDirLabel : '未測距'})
                   </span>
                   <span className="text-xl font-extrabold text-[#B45309]">
-                    {hasValidSd ? `${fmtDist(Math.abs(dispForward))} m` : '---'}
+                    {isStationReady && hasValidSd ? `${fmtDist(Math.abs(dispForward))} m` : '---'}
                   </span>
                 </div>
                 <div className="flex justify-between text-xs text-slate-500">
-                  <span>目標角 {formatDMS(guidance.targetHaRad)}</span>
-                  <span>目標HD {fmtDist(guidance.targetHd)} m</span>
+                  <span>目標角 {isStationReady ? formatDMS(guidance.targetHaRad) : '---'}</span>
+                  <span>目標HD {isStationReady ? `${fmtDist(guidance.targetHd)} m` : '---'}</span>
                 </div>
               </div>
             );
@@ -2907,7 +2913,9 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
               isContinuous ? 'text-[#92400E]' : 'text-emerald-800'
             }`}
           >
-            {hasValidSd
+            {!isStationReady
+              ? '器械点未設置'
+              : hasValidSd
               ? `SD ${fmtDist(effectiveSd)}m · 残 ${radialMm}mm`
               : `未測距 · 角差 ${formatDMS(Math.abs(guidance.dHaRad))}`}
           </span>

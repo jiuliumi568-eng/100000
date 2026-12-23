@@ -406,6 +406,18 @@ export interface TieDistanceRecord {
   createdAt: string;
 }
 
+export interface SavedAreaRecord {
+  id: string;
+  name: string;
+  pointIds: string[];
+  coords: Array<{x: number; y: number; z?: number}>;
+  areaM2: number;
+  tsubo: number;
+  perimeter: number;
+  color?: string;
+  createdAt: string;
+}
+
 export interface InspectionRecord {
   id: string;
   pointAName: string;
@@ -822,6 +834,7 @@ export interface SurveyJob {
   mapOverlay?: MapOverlayConfig | null;
   traverseHistory: TraverseRecord[];
   tieHistory: TieDistanceRecord[];
+  areas?: SavedAreaRecord[];
   memos?: CadMemo[];
   structures?: CadStructure[];
   rounds?: RoundObservationRecord[];

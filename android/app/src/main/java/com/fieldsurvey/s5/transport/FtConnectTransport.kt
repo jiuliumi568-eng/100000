@@ -730,7 +730,7 @@ class FtConnectTransport(
             MSG_MONITORING_GET -> {
                 if (data == null) return
                 lastMonitoringRxAtMs = nowMs
-                val autoLockAllowed = cachedTargetLockMode != 0 && cachedTargetType != 1
+                val autoLockAllowed = targetLockExplicitByUser && cachedTargetLockMode != 0 && cachedTargetType != 1
                 val locked = if (!autoLockAllowed) {
                     false
                 } else {
@@ -738,7 +738,7 @@ class FtConnectTransport(
                 }
                 if (locked != null) {
                     lastKnownPrismLocked = locked
-                    if (autoLockAllowed) {
+                    if (autoLockAllowed && isSearching) {
                         monitoringLockWaiter?.complete(locked)
                         monitoringLockWaiter = null
                     }
@@ -782,7 +782,7 @@ class FtConnectTransport(
                 val sd = readSlantDistanceCompat(data)
                 val err = data.getString("error_message")
                 val hasValidSd = sd.isFinite() && sd > 0.001
-                val autoLockAllowed = cachedTargetLockMode != 0 && cachedTargetType != 1
+                val autoLockAllowed = targetLockExplicitByUser && cachedTargetLockMode != 0 && cachedTargetType != 1
                 val locked = if (!autoLockAllowed) false else readAutoLockState(data)
                 if (locked != null) {
                     lastKnownPrismLocked = locked
@@ -791,7 +791,7 @@ class FtConnectTransport(
                     val anglesValid = isValidFtAnglePair(ha, va)
                     if (anglesValid && ha.isFinite()) put("haRad", ha)
                     if (anglesValid && isValidFtVa(va)) put("vaRad", va)
-                    if (hasValidSd) put("sd", sd)
+                    if ((isObserving || isTrackingSessionActive) && hasValidSd) put("sd", sd)
                     if (locked != null) {
                         put("prismLocked", locked)
                     }
@@ -892,7 +892,7 @@ class FtConnectTransport(
                     isSearchHardwareBusy = false
                     searchIdleWaiter?.complete(Unit)
                 }
-                val autoLockAllowed = cachedTargetLockMode != 0 && cachedTargetType != 1
+                val autoLockAllowed = targetLockExplicitByUser && cachedTargetLockMode != 0 && cachedTargetType != 1
                 val locked = if (!autoLockAllowed) false else readSearchOrLockState(data)
                 if (locked != null) {
                     lastKnownPrismLocked = locked
@@ -908,20 +908,21 @@ class FtConnectTransport(
             }
 
             MSG_TRACKING_STATE_CHANGED -> {
-                val autoLockAllowed = cachedTargetLockMode != 0 && cachedTargetType != 1
+                val autoLockAllowed = targetLockExplicitByUser && cachedTargetLockMode != 0 && cachedTargetType != 1
                 val explicitLocked = readTrackingLockState(data)
                 val err = data?.getString("error_message")
                 val ha = if (data != null) readDoubleCompat(data, "observe_angle_h") else Double.NaN
                 val va = if (data != null) readDoubleCompat(data, "observe_angle_v") else Double.NaN
                 val sd = if (data != null) readSlantDistanceCompat(data) else Double.NaN
                 val hasValidSd = ha.isFinite() && va.isFinite() && sd.isFinite() && sd > 0.001
+                val emitDistance = isTrackingSessionActive || isObserving
                 val locked = if (!autoLockAllowed) false else explicitLocked
                 if (locked != null) {
                     lastKnownPrismLocked = locked
                 }
                 if (locked == false && cachedTargetLockMode != 0) {
                     clearCachedTrackingSample()
-                } else if (data != null && err.isNullOrEmpty() && hasValidSd) {
+                } else if (emitDistance && data != null && err.isNullOrEmpty() && hasValidSd) {
                     val sdChanged =
                         !lastTrackingSdValue.isFinite() ||
                             kotlin.math.abs(sd - lastTrackingSdValue) > 0.0005
@@ -938,7 +939,7 @@ class FtConnectTransport(
                 emitJsonEvent("tracking_state") {
                     if (anglesValid && ha.isFinite()) put("haRad", ha)
                     if (anglesValid && isValidFtVa(va)) put("vaRad", va)
-                    if (sd.isFinite() && sd > 0.001) put("sd", sd)
+                    if (emitDistance && sd.isFinite() && sd > 0.001) put("sd", sd)
                     if (locked != null) {
                         put("prismLocked", locked)
                     }
@@ -1384,12 +1385,14 @@ class FtConnectTransport(
         lastTrackingLogAtMs = 0L
         fastTrackingUnsupported = false
         fastTrackingMissCount = 0
+        // Mark RPC started whenever 10550 is transmitted so stopTrackingSession always sends 10600,
+        // even if 10551 returns false/timeout (real S5 can still begin emitting 10556 ~1s later).
+        isTrackingRpcStarted = true
         val trkRes = runCatching {
             requestRaw(MSG_TRACKING_START, MSG_TRACKING_START_RESPONSE, null, 2500)
         }.getOrNull()
         val trkOk = readTrackingStartResult(trkRes)
         isTrackingSessionActive = trkOk
-        isTrackingRpcStarted = trkOk
         if (!trkOk) {
             resumeMonitoringLocked()
         }
@@ -1781,54 +1784,10 @@ class FtConnectTransport(
         if (!isConnected || observeEpoch.get() != myObserveEpoch) {
             return null to false
         }
-        // When lockMode=0 (MANUAL) gets zero 10510 responses, temporarily arm working_mode=2 (Autolock)
-        // to match Trimble S5 setups where 10500/10550 require Autolock, then always restore MANUAL afterward.
-        var tempAutolockApplied = false
-        var usedTempOrTrackingFallback = false
-        if (withDistance && cachedTargetLockMode == 0 && cachedTargetType != 1) {
-            emitJsonEvent("ft_log") {
-                put("message", "IPC OBSERVE lockMode=0 無応答 -> 一時的にAutolock(working_mode=2)で測距再試行")
-            }
-            val armed = runCatching { setLockModeRaw(1) }.getOrDefault(false)
-            if (armed) {
-                tempAutolockApplied = true
-                usedTempOrTrackingFallback = true
-                kotlinx.coroutines.delay(140)
-            }
-        }
-        try {
-            if (tempAutolockApplied && observeEpoch.get() == myObserveEpoch) {
-                val autolockRes = awaitObserveShot(what, withDistance, 6000L, myObserveEpoch, isRetry = true)
-                if (autolockRes != null) {
-                    val err = autolockRes.data.getString("error_message")
-                    val sd = readSlantDistanceCompat(autolockRes.data)
-                    if (err.isNullOrEmpty() && sd.isFinite() && sd > 0.001) {
-                        emitJsonEvent("ft_log") {
-                            put("message", "IPC OBSERVE 一時Autolock(10500)測距成功")
-                        }
-                        return autolockRes to true
-                    }
-                }
-                runCatching { requestRawIpc(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 600) }
-                if (observeEpoch.get() != myObserveEpoch) {
-                    return null to usedTempOrTrackingFallback
-                }
-            }
-            val trkFb = tryTrackingFallbackShotLocked(myObserveEpoch, 5500L)
-            if (trkFb != null) {
-                usedTempOrTrackingFallback = true
-            }
-            return trkFb to usedTempOrTrackingFallback
-        } finally {
-            if (tempAutolockApplied && isConnected) {
-                withContext(NonCancellable) {
-                    val restored = runCatching { setLockModeRaw(0) }.getOrDefault(false)
-                    emitJsonEvent("ft_log") {
-                        put("message", "IPC OBSERVE 一時Autolock解除(MANUAL復元) ok=$restored")
-                    }
-                }
-            }
-        }
+        // Do NOT temporarily arm working_mode=2 (Autolock) when the user is in MANUAL mode,
+        // as it causes uncommanded servo slewing/hunting and false prism-lock indications.
+        val trkFb = tryTrackingFallbackShotLocked(myObserveEpoch, 5500L)
+        return trkFb to (trkFb != null)
     }
 
     suspend fun observe(withDistance: Boolean, fastRequested: Boolean = false): JSONObject {
@@ -2077,7 +2036,7 @@ class FtConnectTransport(
                     }
                 }
 
-                val autoLockAllowed = cachedTargetLockMode != 0 && cachedTargetType != 1
+                val autoLockAllowed = targetLockExplicitByUser && cachedTargetLockMode != 0 && cachedTargetType != 1
                 val obsLocked = if (!autoLockAllowed) false else readTrackingLockState(res)
                 if (obsLocked != null) {
                     lastKnownPrismLocked = obsLocked
@@ -2213,8 +2172,9 @@ class FtConnectTransport(
             return SearchAttemptResult(false, true, null, System.currentTimeMillis() - t0, sawTerminalFalse)
         }
 
-        // If 10305 did not confirm, resume monitoring briefly and read fresh 10810 auto_lock_state
-        if ((!sawTerminalFalse || (sawFalseAtMs - t0 < 900L)) && inlineLock == null) {
+        // If 10305 never reported NotSearching, resume monitoring briefly and read fresh 10810 auto_lock_state
+        if (!sawTerminalFalse && inlineLock == null) {
+            lastKnownPrismLocked = false
             val lockDeferred = CompletableDeferred<Boolean>()
             monitoringLockWaiter = lockDeferred
             resumeMonitoringLocked()

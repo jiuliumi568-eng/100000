@@ -71,16 +71,17 @@ export const TieDistancePanel: React.FC<TieDistancePanelProps> = ({
       );
       return;
     }
+    const useStationFrame = mode === 'from_station' || isStationReady;
     const coord = calcPointFromPolar({
-      stationX: station.stationX,
-      stationY: station.stationY,
-      stationZ: station.stationZ,
-      hi: station.hiUnset ? 0 : station.hi,
+      stationX: useStationFrame ? station.stationX : 0,
+      stationY: useStationFrame ? station.stationY : 0,
+      stationZ: useStationFrame ? station.stationZ : 0,
+      hi: useStationFrame && !station.hiUnset ? station.hi : 0,
       ht: htUnset ? 0 : ht,
       haRad: meas.haRad,
       vaRad: meas.vaRad,
       sd: meas.sd,
-      zeroOffsetRad: station.backsightZeroOffsetRad,
+      zeroOffsetRad: useStationFrame ? station.backsightZeroOffsetRad : 0,
       scaleFactor,
       prismConstMm: selectedPrism.constantMm,
       ppm: meas.ppm,
@@ -216,7 +217,7 @@ export const TieDistancePanel: React.FC<TieDistancePanelProps> = ({
 
       {/* Body */}
       <div className="flex-1 overflow-y-auto p-3 space-y-3">
-        {!isStationReady && (
+        {!isStationReady && mode === 'from_station' && (
           <div className="rounded-xl bg-amber-100 border-2 border-amber-400 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] sm:text-xs text-amber-950">
             <div className="flex items-center gap-1.5 font-extrabold min-w-0">
               <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
@@ -231,6 +232,13 @@ export const TieDistancePanel: React.FC<TieDistancePanelProps> = ({
                 器械設置へ
               </button>
             )}
+          </div>
+        )}
+        {!isStationReady && mode === 'two_pt' && (
+          <div className="rounded-xl bg-sky-50 border border-sky-300 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] text-sky-950">
+            <span className="font-bold truncate">
+              器械点未設置でも2点間の水平・斜距離を測定できます（方向角は相対値）
+            </span>
           </div>
         )}
         {obsError && (
@@ -251,7 +259,9 @@ export const TieDistancePanel: React.FC<TieDistancePanelProps> = ({
               {mode === 'from_station'
                 ? `${station.stationName} (${fmtCoord(station.stationX)}, ${fmtCoord(station.stationY)})`
                 : pt1
-                ? `X ${fmtCoord(pt1.x)} / Y ${fmtCoord(pt1.y)}`
+                ? isStationReady
+                  ? `X ${fmtCoord(pt1.x)} / Y ${fmtCoord(pt1.y)}`
+                  : '観測済（相対座標）'
                 : '未測定'}
             </div>
           </div>
@@ -262,7 +272,11 @@ export const TieDistancePanel: React.FC<TieDistancePanelProps> = ({
               {pt2 && <CheckCircle2 className="w-4 h-4 text-emerald-600" />}
             </div>
             <div className="text-[11px] font-mono tabular-nums text-slate-500 truncate">
-              {pt2 ? `X ${fmtCoord(pt2.x)} / Y ${fmtCoord(pt2.y)}` : '未測定'}
+              {pt2
+                ? mode === 'from_station' || isStationReady
+                  ? `X ${fmtCoord(pt2.x)} / Y ${fmtCoord(pt2.y)}`
+                  : '観測済（相対座標）'
+                : '未測定'}
             </div>
           </div>
         </div>
@@ -339,7 +353,13 @@ export const TieDistancePanel: React.FC<TieDistancePanelProps> = ({
           </div>
           {result && (
             <div className="bg-slate-100 text-slate-600 px-3 py-1 text-[11px] font-mono flex justify-between border-t border-slate-200">
-              <span>方向角: {formatDMS(result.azimuthRad)}</span>
+              <span>
+                {mode === 'two_pt' && !isStationReady ? '相対方向角' : '方向角'}:{' '}
+                {formatDMS(result.azimuthRad)}
+              </span>
+              {mode === 'two_pt' && (
+                <span>高低差: {result.vd >= 0 ? '+' : ''}{fmtDist(result.vd)}m</span>
+              )}
             </div>
           )}
         </div>

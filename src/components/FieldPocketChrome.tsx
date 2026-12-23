@@ -1564,10 +1564,12 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
             className={`w-5 h-5 ${
               !isConnected
                 ? 'text-slate-400'
-                : telemetry.batteryPct <= 20
+                : telemetry.batteryPct <= 5
+                ? 'text-red-700 animate-pulse'
+                : telemetry.batteryPct <= 15
                 ? 'text-red-700'
-                : telemetry.batteryPct <= 40
-                ? 'text-amber-700'
+                : telemetry.batteryPct <= 30
+                ? 'text-amber-600'
                 : 'text-emerald-700'
             }`}
           />
@@ -1575,8 +1577,12 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
             className={`font-mono font-extrabold leading-none tabular-nums whitespace-nowrap ${
               !isConnected
                 ? 'text-[10px] text-slate-500'
-                : telemetry.batteryPct <= 20
+                : telemetry.batteryPct <= 5
+                ? 'text-[11px] text-red-700 animate-pulse'
+                : telemetry.batteryPct <= 15
                 ? 'text-[11px] text-red-700'
+                : telemetry.batteryPct <= 30
+                ? 'text-[11px] text-amber-700'
                 : 'text-[11px] text-slate-950'
             }`}
           >
